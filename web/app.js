@@ -308,16 +308,29 @@ $("btn-save-settings").addEventListener("click", (e) => {
   refreshStatus();
 });
 
-// Allow #token=... once for first-time bookmark/QR convenience. URL fragments are
-// never sent in HTTP requests, so they never land in Caddy access logs or Referer headers.
-const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
-const hashToken = hashParams.get("token");
+// Allow #token=... once for bookmark/QR convenience (works on cold start AND if page is
+// already open via hashchange). Fragments are never sent to server or Caddy access logs.
+function consumeHashToken() {
+  const hashToken = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("token");
+  if (!hashToken) return false;
+  cfg.token = hashToken;
+  saveCfg();
+  window.history.replaceState({}, document.title, window.location.pathname);
+  return true;
+}
+
 const legacyQueryToken = new URLSearchParams(window.location.search).get("token");
-if (hashToken || legacyQueryToken) {
-  cfg.token = hashToken || legacyQueryToken;
+if (legacyQueryToken) {
+  cfg.token = legacyQueryToken;
   saveCfg();
   window.history.replaceState({}, document.title, window.location.pathname);
 }
+if (consumeHashToken()) {
+  refreshStatus();
+}
+window.addEventListener("hashchange", () => {
+  if (consumeHashToken()) refreshStatus();
+});
 
 renderAll();
 refreshStatus();
