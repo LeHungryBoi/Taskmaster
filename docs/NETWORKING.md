@@ -60,3 +60,13 @@ It is registered as current-user logon Scheduled Task **`TaskmasterReverseTunnel
 `eating-shits.dynv6.net` has only an AAAA record. Phones on China mainland 4G/5G have IPv6 (and the user already accesses `eating-shits.dynv6.net` over mobile data). A purely IPv4-only network without IPv6 cannot open that domain directly — if that ever becomes a requirement, add a dual-stack domain on cuteboi or a small dual-stack relay in front, never Tailscale.
 
 Note on earlier IPv4 test: testing `211.97.116.166` from inside the same home LAN is inconclusive because many routers do not support NAT hairpin. External IPv6 + cuteboi DDNS is the verified path used here.
+
+## CrowdSec `401` brute-force ban interaction (important)
+
+`cuteboi` runs **CrowdSec** with `crowdsec-firewall-bouncer` (`nftables` drop sets). Its `LePresidente/http-generic-401-bf` scenario bans a source IP for **4 hours across all protocols** after a burst of ~6 HTTP `401` responses from that IP on Caddy. This was observed directly on 2027-01-02: repeated unauthenticated probes from Windows' IPv6 caused CrowdSec to ban `2408:8248:607:9760:8bd5:b2b9:a12e:b309`, which made both HTTPS 443 and ICMPv6 to `cuteboi` time out while LAN IPv4 kept working.
+
+Mitigations implemented:
+- Web UI (`web/app.js`) **never calls `/models` or `/chat/completions` without a token**: when no token is configured, the status pill shows `未设置令牌` and makes zero network requests.
+- Settings "测试连接" button is rate-limited client-side (3s cooldown) and warns against repeated retries.
+- First-load token sharing uses URL fragment `#token=` so tokens never enter Caddy access logs.
+- Other pre-existing CrowdSec bans on random internet IPs were left untouched. If a legitimate device gets banned by accident, unban only that IP on cuteboi with `sudo cscli decisions delete --ip <IP>`.

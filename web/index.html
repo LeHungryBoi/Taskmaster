@@ -56,7 +56,7 @@
   <dialog id="settings-dialog" class="settings-dialog panel">
     <form method="dialog" class="settings-form">
       <h2>后端连接设置</h2>
-      <p class="hint">默认走当前网页同源的 <code>./v1</code>（由 cuteboi 的 Caddy 转发到家里的模型）。令牌保存在本浏览器 localStorage。</p>
+      <p class="hint">默认走当前网页同源的 <code>./v1</code>（由 cuteboi 的 Caddy 转发到家里的模型）。令牌保存在本浏览器 localStorage。注意：服务器开启了 CrowdSec，短时间内多次返回 401 会触发 IP 临时封禁。</p>
       <label>
         访问令牌 (Bearer Token)
         <input id="cfg-token" type="password" placeholder="粘贴访问令牌" autocomplete="off" />

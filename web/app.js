@@ -31,7 +31,11 @@ function loadCfg() {
 }
 
 function saveCfg() {
-  localStorage.setItem(LS_CFG, JSON.stringify(cfg));
+  try {
+    localStorage.setItem(LS_CFG, JSON.stringify(cfg));
+  } catch {
+    // Storage unavailable (private mode / restricted context) — keep in-memory cfg only.
+  }
 }
 
 function loadHistory() {
@@ -44,7 +48,11 @@ function loadHistory() {
 }
 
 function saveHistory() {
-  localStorage.setItem(LS_HIST, JSON.stringify(history.slice(-MAX_STORED_MESSAGES)));
+  try {
+    localStorage.setItem(LS_HIST, JSON.stringify(history.slice(-MAX_STORED_MESSAGES)));
+  } catch {
+    // Ignore quota / restricted storage errors so chat still works in memory.
+  }
 }
 
 function effectiveBaseUrl() {
@@ -160,6 +168,12 @@ function renderAll() {
 }
 
 async function refreshStatus() {
+  if (!cfg.token) {
+    // Never fire unauthenticated probes: cuteboi's CrowdSec bans IPs on repeated 401s.
+    statusPill.textContent = "未设置令牌";
+    statusPill.className = "status-pill offline";
+    return;
+  }
   statusPill.textContent = "连接中…";
   statusPill.className = "status-pill";
   try {
@@ -267,14 +281,18 @@ $("btn-settings").addEventListener("click", () => {
   dialog.showModal();
 });
 
-$("btn-test-conn").addEventListener("click", async () => {
+$("btn-test-conn").addEventListener("click", async (e) => {
+  const btn = e.currentTarget;
   const base = ($("cfg-base").value.trim() || new URL("./v1", window.location.href).toString()).replace(/\/+$/, "");
+  btn.disabled = true;
   $("test-result").textContent = "测试中…";
   try {
     await checkBackend(base, $("cfg-token").value.trim());
     $("test-result").textContent = "连接成功！模型列表已返回。";
   } catch (err) {
-    $("test-result").textContent = `连接失败：${err.message}`;
+    $("test-result").textContent = `连接失败：${err.message}（请勿连续重试，服务器有 CrowdSec 防爆破封禁）`;
+  } finally {
+    setTimeout(() => { btn.disabled = false; }, 3000);
   }
 });
 
