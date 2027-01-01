@@ -11,7 +11,7 @@ This repository is a reusable Android project template maintained with coding ag
 ```text
 .
 ├── .github/workflows/android-build.yml.example
-├── docs/           # Project setup, release, signing, and versioning guidance
+├── docs/           # Project setup, build performance, release, signing, and versioning guidance
 ├── AGENTS.md       # Coding-agent conventions
 ├── ARCHITECTURE.md # Template architecture and CI behavior
 └── README.md       # Template usage
@@ -22,8 +22,8 @@ Projects created from this template should replace this map with their actual mo
 ## Core components
 
 - `AGENTS.md` defines repository-wide engineering, Android, release, and versioning conventions for coding agents.
-- `docs/` describes project setup, release signing, and the stable release/versioning contract.
-- `.github/workflows/android-build.yml.example` is the CI template. It tests and builds APKs, assigns CI-provided Android versions, and publishes them to GitHub Releases.
+- `docs/` describes project setup, build performance (Gradle parallelism, caching, and the rule that CPU core usage is never limited), release signing, and the stable release/versioning contract.
+- `.github/workflows/android-build.yml.example` is the CI template. It tests and builds APKs, assigns CI-provided Android versions, and publishes them to GitHub Releases. `gradle/actions/setup-gradle` caches the Gradle user home between runs; parallel execution and the build cache come from the project's committed `gradle.properties` (see `docs/BUILD_PERFORMANCE.md`).
 
 ## Data and control flow
 

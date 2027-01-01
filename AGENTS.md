@@ -47,6 +47,7 @@ Instructions for coding agents working in this repository.
 ## Android engineering
 
 - Respect Android lifecycle, background execution limits, permissions, and API-level differences.
+- Keep builds fast: parallel execution, build cache, and configuration cache are enabled by the committed `gradle.properties` per `docs/BUILD_PERFORMANCE.md`. Never set `org.gradle.workers.max` or pass `--max-workers`/`--no-parallel`/`--no-build-cache`; Gradle must use every available CPU core.
 - Request special app access through the appropriate Android Settings intent and explain why it is needed before opening Settings.
 - Never assume a permission was granted just because a Settings screen was opened. Re-check it when the app resumes.
 - Persist the minimum state needed to recover after process death and device reboot.
