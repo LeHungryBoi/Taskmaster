@@ -20,3 +20,6 @@ Thumbs.db
 # Local secrets and generated pairing artifacts
 /token
 /pairing.svg
+.env
+.env.*
+!.env.example
