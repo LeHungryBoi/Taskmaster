@@ -48,7 +48,7 @@ Taskmaster is an AI chatbot with code-implemented tool calling, starting with ro
 
 ## Data and control flow
 
-1. Phone browser loads `https://eating-shits.dynv6.net/taskmaster/` from Caddy `file_server`. Bearer token is saved in `localStorage` (or auto-saved once via `?token=...` then scrubbed from URL).
+1. Phone browser loads `https://eating-shits.dynv6.net/taskmaster/` from Caddy `file_server`. Bearer token is saved in `localStorage` (or auto-saved once via `#token=...` URL fragment, which is never sent to the server or logged by Caddy, then scrubbed from the address bar).
 2. On user message, `web/app.js` calls `runChatTurn` in `web/llm.js`, which sends `model: "granite-tiny"`, `messages` (with `SYSTEM_PROMPT`), and `tools` to `/taskmaster/v1/chat/completions` with `Authorization: Bearer <token>`.
 3. Caddy verifies the Bearer token, strips `/taskmaster` via `uri strip_prefix` (preserving `/v1`), and proxies over HTTP to `http://127.0.0.1:18080`.
 4. cuteboi's SSH reverse tunnel carries the request over the outbound SSH connection to Windows' `127.0.0.1:1234` (LM Studio, `granite-tiny`). LM Studio's runtime applies the Granite chat/tool template and returns OpenAI-format `tool_calls`.

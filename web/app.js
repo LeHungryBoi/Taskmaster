@@ -290,10 +290,13 @@ $("btn-save-settings").addEventListener("click", (e) => {
   refreshStatus();
 });
 
-// Allow ?token=... once for first-time bookmark convenience (then scrub from URL).
-const urlToken = new URLSearchParams(window.location.search).get("token");
-if (urlToken) {
-  cfg.token = urlToken;
+// Allow #token=... once for first-time bookmark/QR convenience. URL fragments are
+// never sent in HTTP requests, so they never land in Caddy access logs or Referer headers.
+const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+const hashToken = hashParams.get("token");
+const legacyQueryToken = new URLSearchParams(window.location.search).get("token");
+if (hashToken || legacyQueryToken) {
+  cfg.token = hashToken || legacyQueryToken;
   saveCfg();
   window.history.replaceState({}, document.title, window.location.pathname);
 }

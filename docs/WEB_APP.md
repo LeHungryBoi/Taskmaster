@@ -10,7 +10,7 @@ A dependency-free static chat web app in `web/` that talks to LM Studio's OpenAI
 | `web/styles.css` | Subtle Skeuomorphic styling per root `design.md` (Soft Cream surfaces + Deep Sea Blue accent, recessed separators) |
 | `web/tools.js` | Pure logic: `TOOL_SPECS` (OpenAI JSON Schema for `roll_dice`), `executeTool(name, rawArgs, rng)` (validates/clamps, computes rolls/sum/average in JS), `SYSTEM_PROMPT` |
 | `web/llm.js` | Pure logic: `runChatTurn()` (multi-turn `tool_calls` ↔ `role:"tool"` loop against `<baseUrl>/chat/completions`, max 4 tool rounds, `tool_choice:"none"` safety pass on budget exhaustion) and `checkBackend()` |
-| `web/app.js` | DOM/UI only: message & dice-card rendering, `localStorage` persistence, settings dialog, quick chips, `?token=` first-load handling |
+| `web/app.js` | DOM/UI only: message & dice-card rendering, `localStorage` persistence, settings dialog, quick chips, `#token=` first-load handling |
 | `web/package.json` | `{"type":"module"}` so Node tests can import the exact browser ES modules |
 
 UI logic and tool/LLM logic are kept in separate modules per `AGENTS.md`. No build step, no external CDN scripts — works entirely behind cuteboi's HTTPS origin.
@@ -26,7 +26,7 @@ UI logic and tool/LLM logic are kept in separate modules per `AGENTS.md`. No bui
 
 - Caddy enforces `Authorization: Bearer <token>` on `/taskmaster/v1/*`. LM Studio itself is on loopback and behind the tunnel, never directly exposed.
 - In the web UI, Settings stores the token in browser `localStorage` (`taskmaster.cfg.v1`).
-- Opening `https://eating-shits.dynv6.net/taskmaster/?token=<token>` once saves the token to `localStorage` and immediately scrubs `?token=` from the address bar via `history.replaceState`. A QR code encoding this URL lets a phone user onboard by scanning instead of typing the token.
+- Opening `https://eating-shits.dynv6.net/taskmaster/#token=<token>` once saves the token to `localStorage` and immediately scrubs the hash from the address bar via `history.replaceState`. URL fragments (`#...`) are never sent in HTTP requests, so the token never appears in Caddy access logs or `Referer` headers (legacy `?token=` links are also accepted and scrubbed on arrival, but QR codes only use `#token=`). A QR code encoding this URL lets a phone user onboard by scanning instead of typing the token.
 
 ## Local verification
 
