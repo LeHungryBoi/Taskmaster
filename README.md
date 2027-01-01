@@ -1,6 +1,14 @@
-# Android Agent Template
+# Taskmaster
 
-A small, reusable starting point for Android projects maintained with coding agents.
+Taskmaster is an Android AI chatbot with code-implemented tool calling — starting with rolling dice (1 die, 10 dice averaged, or polyhedral dice). It talks to an **abliterated IBM Granite 4.0 H Tiny** model served by **LM Studio** on a Windows GPU box, over direct-IP networking (LAN direct, or via the `cuteboi` Linux box HTTPS reverse proxy; no Tailscale).
+
+- Architecture and navigation: [`ARCHITECTURE.md`](ARCHITECTURE.md)
+- LM Studio backend & verified model/tool setup: [`docs/LLM_BACKEND.md`](docs/LLM_BACKEND.md)
+- Direct-IP networking & cuteboi Caddy remote access: [`docs/NETWORKING.md`](docs/NETWORKING.md)
+- Tool contract & `roll_dice` spec: [`docs/TOOLS.md`](docs/TOOLS.md)
+- Verify the live backend from any machine: `python3 scripts/verify_dice_tools.py http://192.168.1.6:1234`
+
+## Android Agent Template notes (inherited)
 
 ## Use
 
