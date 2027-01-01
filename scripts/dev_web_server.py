@@ -12,6 +12,7 @@ Usage:
 import http.server
 import os
 import socketserver
+import urllib.error
 import urllib.request
 from pathlib import Path
 

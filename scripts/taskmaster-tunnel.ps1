@@ -3,11 +3,17 @@ param(
     [switch]$UninstallStartup,
     [int]$RemotePort = 18080,
     [int]$LocalPort = 1234,
-    [string]$CuteboiHost = "192.168.1.5"
+    [int]$SshPort = 222,
+    [string]$CuteboiHost = "eating-shits.dynv6.net",
+    [string]$CuteboiUser = "fatty",
+    [string]$LmsExe = $env:LMS_EXE
 )
 
 # Keeps an outbound-only SSH reverse tunnel from this Windows PC to cuteboi alive.
-# - No Tailscale, no DDNS-Go on Windows, no inbound firewall ports opened.
+# - Windows initiates the connection to cuteboi's public domain; cuteboi never needs
+#   to resolve or reach this PC, and this PC's LAN IP is irrelevant.
+# - Uses cuteboi's DNS name (not a hardcoded LAN IP); the LAN IP can change freely.
+# - No Tailscale, no DDNS-Go on Windows, no inbound firewall ports opened on Windows.
 # - Exposes LM Studio (127.0.0.1:LocalPort) ONLY on cuteboi's loopback 127.0.0.1:RemotePort.
 
 $ErrorActionPreference = "Continue"
@@ -31,29 +37,35 @@ if ($UninstallStartup) {
     exit 0
 }
 
-$lmsExe = "D:\AI\LM Studio\resources\app\.webpack\lms.exe"
+if (-not $LmsExe) {
+    $candidates = @(
+        (Join-Path $env:LOCALAPPDATA "LM Studio\resources\app\.webpack\lms.exe"),
+        "D:\AI\LM Studio\resources\app\.webpack\lms.exe"
+    )
+    $LmsExe = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
 
 while ($true) {
     try {
         # Ensure LM Studio local server is running on 127.0.0.1 (never 0.0.0.0).
         $listening = Get-NetTCPConnection -LocalPort $LocalPort -State Listen -ErrorAction SilentlyContinue |
             Where-Object { $_.LocalAddress -eq "127.0.0.1" }
-        if (-not $listening -and (Test-Path $lmsExe)) {
-            & $lmsExe server start --port $LocalPort --bind 127.0.0.1 2>&1 | Out-Null
+        if (-not $listening -and $LmsExe -and (Test-Path $LmsExe)) {
+            & $LmsExe server start --port $LocalPort --bind 127.0.0.1 2>&1 | Out-Null
             Start-Sleep -Seconds 3
         }
 
         $sshArgs = @(
             "-N", "-T",
             "-R", "127.0.0.1:${RemotePort}:127.0.0.1:${LocalPort}",
-            "-p", "222",
+            "-p", "$SshPort",
             "-o", "BatchMode=yes",
-            "-o", "StrictHostKeyChecking=yes",
+            "-o", "StrictHostKeyChecking=accept-new",
             "-o", "ConnectTimeout=10",
             "-o", "ServerAliveInterval=25",
             "-o", "ServerAliveCountMax=3",
             "-o", "ExitOnForwardFailure=yes",
-            "fatty@$CuteboiHost"
+            "${CuteboiUser}@${CuteboiHost}"
         )
         & ssh.exe @sshArgs 2>&1 | Out-Null
     } catch {

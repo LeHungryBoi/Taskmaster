@@ -30,7 +30,7 @@ Because LM Studio binds only to `127.0.0.1` and the SSH reverse tunnel connects 
 
 ## OpenAI-compatible API contract
 
-Base URL: `<base>/v1` (for example `http://192.168.1.6:1234/v1` on LAN).
+Base URL: `<base>/v1` (on the Windows box `http://127.0.0.1:1234/v1`; remote clients use `https://eating-shits.dynv6.net/taskmaster/v1`).
 
 - `GET /v1/models` — health/model check.
 - `POST /v1/chat/completions` — chat and tool calling. Standard OpenAI request fields: `model`, `messages`, `tools`, `tool_choice` (`"auto"`), `temperature`, optional `stream: true`.
@@ -39,7 +39,7 @@ Base URL: `<base>/v1` (for example `http://192.168.1.6:1234/v1` on LAN).
 
 - Granite 4.0 H Tiny's chat template and tool-call tokens are handled **inside LM Studio's inference runtime**. Verified: requests using standard OpenAI `tools` (JSON Schema) return `message.tool_calls` with `finish_reason: "tool_calls"`, e.g. `{"name": "roll_dice", "arguments": "{\"count\":10}"}`.
 - The app does **not** need to write regex parsers for Granite special tokens, as long as requests go through `/v1/chat/completions` with `tools` and responses are read from `message.tool_calls`.
-- Multi-turn loop verified end-to-end (3/3 prompts, both locally on Windows and remotely from cuteboi over `http://192.168.1.6:1234`):
+- Multi-turn loop verified end-to-end (3/3 prompts, both locally on Windows and remotely from cuteboi through the SSH reverse tunnel):
   1. Append the assistant message verbatim (including `tool_calls` and `content` even if `content` is `""`) to `messages`.
   2. Execute each tool locally in Kotlin and append one message per call: `{"role": "tool", "tool_call_id": <tc.id>, "name": <function name>, "content": "<JSON result string>"}`.
   3. Send `messages` + `tools` back to `/v1/chat/completions` to get the natural-language answer.

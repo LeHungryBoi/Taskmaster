@@ -5,7 +5,7 @@ Usage:
     python3 scripts/verify_dice_tools.py [base_url]
     TASKMASTER_API_KEY=<token> python3 scripts/verify_dice_tools.py https://host/taskmaster
 
-base_url may be either the root server URL (http://192.168.1.6:1234) or one ending in /v1.
+base_url may be either the root server URL (http://127.0.0.1:1234) or one ending in /v1.
 Python standard library only.
 """
 
