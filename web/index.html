@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f5efea" />
+  <title>Taskmaster</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar panel">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <rect x="2" y="2" width="20" height="20" rx="4.5" fill="#ffffff" stroke="#122e8a" stroke-width="1.8"/>
+            <circle cx="7.5" cy="7.5" r="1.7" fill="#122e8a"/>
+            <circle cx="16.5" cy="7.5" r="1.7" fill="#122e8a"/>
+            <circle cx="12" cy="12" r="1.7" fill="#122e8a"/>
+            <circle cx="7.5" cy="16.5" r="1.7" fill="#122e8a"/>
+            <circle cx="16.5" cy="16.5" r="1.7" fill="#122e8a"/>
+          </svg>
+        </div>
+        <div>
+          <h1>Taskmaster</h1>
+          <p class="subtitle">Granite 4.0 H Tiny · 本地 AI 骰子助手</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="status-pill" class="status-pill offline">未连接</span>
+        <button id="btn-settings" class="icon-btn" type="button" title="设置">设置</button>
+      </div>
+    </header>
+
+    <main id="chat" class="chat" aria-live="polite"></main>
+
+    <div class="composer-area panel">
+      <div class="chips">
+        <button class="chip" type="button" data-prompt="帮我投一个骰子">掷 1 个骰子</button>
+        <button class="chip" type="button" data-prompt="帮我投10个骰子，告诉我平均值">掷 10 个取平均</button>
+        <button class="chip" type="button" data-prompt="帮我掷两个6面骰子，加起来看看点数">掷 2 个比点数</button>
+        <button id="btn-clear" class="chip subtle" type="button">清空对话</button>
+      </div>
+      <form id="composer" class="composer">
+        <textarea
+          id="input"
+          rows="1"
+          placeholder="和 Taskmaster 说点什么，或者让它掷骰子…"
+          autocomplete="off"
+        ></textarea>
+        <button id="btn-send" class="send-btn" type="submit">发送</button>
+      </form>
+    </div>
+  </div>
+
+  <dialog id="settings-dialog" class="settings-dialog panel">
+    <form method="dialog" class="settings-form">
+      <h2>后端连接设置</h2>
+      <p class="hint">默认走当前网页同源的 <code>./v1</code>（由 cuteboi 的 Caddy 转发到家里的模型）。令牌保存在本浏览器 localStorage。</p>
+      <label>
+        访问令牌 (Bearer Token)
+        <input id="cfg-token" type="password" placeholder="粘贴访问令牌" autocomplete="off" />
+      </label>
+      <label>
+        API 基础地址（留空用默认相对路径）
+        <input id="cfg-base" type="url" placeholder="默认：https://域名/taskmaster/v1" />
+      </label>
+      <label>
+        模型标识
+        <input id="cfg-model" type="text" value="granite-tiny" />
+      </label>
+      <div class="dialog-actions">
+        <button id="btn-test-conn" class="chip" type="button">测试连接</button>
+        <span class="spacer"></span>
+        <button class="chip subtle" value="cancel">取消</button>
+        <button id="btn-save-settings" class="send-btn" value="default">保存</button>
+      </div>
+      <p id="test-result" class="hint"></p>
+    </form>
+  </dialog>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

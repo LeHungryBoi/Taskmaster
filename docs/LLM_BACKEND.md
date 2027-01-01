@@ -12,13 +12,13 @@ Contract for Taskmaster's language-model backend. The Android app talks to **LM 
 | Active model | `mradermacher/Huihui-granite-4.0-h-tiny-abliterated-i1-GGUF` (`Huihui-granite-4.0-h-tiny-abliterated.i1-Q4_K_S.gguf`, ~3.8 GB, `granitehybrid` architecture, 64x994M MoE) |
 | Loaded model identifier (API `model` field) | `granite-tiny` (also reachable as `huihui-granite-4.0-h-tiny-abliterated-i1`) |
 | Load settings verified | `--context-length 8192 --gpu max` (~3.72 GiB resident; host has 24 GB RAM and an RX 580 4 GB, CPU+GPU hybrid offload handled by LM Studio) |
-| Server bind / port | `0.0.0.0:1234` (LAN reachable; default `127.0.0.1` is overridden with `--bind 0.0.0.0`) |
+| Server bind / port | `127.0.0.1:1234` (loopback only on Windows by design — external access goes through the SSH reverse tunnel, see `docs/NETWORKING.md`) |
 
 ### Start / reload commands (Git Bash on Windows)
 
 ```bash
 LMS="D:/AI/LM Studio/resources/app/.webpack/lms.exe"
-"$LMS" server start --port 1234 --bind 0.0.0.0
+"$LMS" server start --port 1234 --bind 127.0.0.1
 "$LMS" load huihui-granite-4.0-h-tiny-abliterated-i1 \
   --context-length 8192 --gpu max --identifier granite-tiny -y
 "$LMS" server status
@@ -26,7 +26,7 @@ LMS="D:/AI/LM Studio/resources/app/.webpack/lms.exe"
 
 Note: restarting the LM Studio server does not necessarily unload a loaded model; re-running `lms load` with the same `--identifier` reports `identifier granite-tiny already exists`, which is harmless. Use `lms ps` to check what is loaded.
 
-Windows Firewall already permits inbound TCP 1234 for `D:\AI\LM Studio\LM Studio.exe` (installer-created rules). Adding manual rules is unnecessary and `New-NetFirewallRule` requires an elevated shell.
+Because LM Studio binds only to `127.0.0.1` and the SSH reverse tunnel connects to that loopback port locally, **no Windows Firewall inbound rules are added or needed**. Never rebind LM Studio to `0.0.0.0` in production.
 
 ## OpenAI-compatible API contract
 
@@ -50,7 +50,7 @@ Base URL: `<base>/v1` (for example `http://192.168.1.6:1234/v1` on LAN).
 `scripts/verify_dice_tools.py` (Python 3 stdlib only) runs three prompts (`10d6` average, `1d6`, `5d20`) through the real multi-turn tool loop against any reachable LM Studio base URL:
 
 ```bash
-python3 scripts/verify_dice_tools.py http://192.168.1.6:1234
-# With bearer auth (remote Caddy profile):
-TASKMASTER_API_KEY=<token> python3 scripts/verify_dice_tools.py https://<cuteboi-domain>/taskmaster
+python3 scripts/verify_dice_tools.py http://127.0.0.1:1234
+# Through the web app's Caddy route (remote or via dev_web_server.py):
+TASKMASTER_API_KEY=<token> python3 scripts/verify_dice_tools.py https://eating-shits.dynv6.net/taskmaster
 ```

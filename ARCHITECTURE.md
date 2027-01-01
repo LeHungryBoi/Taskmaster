@@ -6,60 +6,65 @@
 
 | Task area | Read first | Code / assets |
 |-----------|------------|---------------|
-| Backend model, LM Studio setup, OpenAI API, tool-call message format | `docs/LLM_BACKEND.md` | LM Studio on Windows (`granite-tiny`); `scripts/verify_dice_tools.py` |
-| Network paths (LAN IP direct, cuteboi HTTPS remote, no Tailscale, Caddy snippet) | `docs/NETWORKING.md` | `app/src/main/res/xml/network_security_config.xml` (planned) |
-| Tool contract, `roll_dice` behavior, adding future tools, loop guards | `docs/TOOLS.md` | `app/src/main/java/.../tools/` and `.../llm/ToolLoop.kt` (planned) |
-| Visual design language (Subtle Skeuomorphic UI) | `design.md` | UI layer only |
-| Build speed, Gradle parallel/cache rules | `docs/BUILD_PERFORMANCE.md` | `gradle.properties` (create when adding app module) |
-| Release signing, rolling Releases, Obtainium versioning | `docs/RELEASE_WORKFLOW.md`, `docs/RELEASE_SIGNING.md` | `.github/workflows/` (copy from `.example` when adding Gradle build) |
+| Web chat client (UI, dice cards, browser tool loop) | `docs/WEB_APP.md` | `web/` (`index.html`, `styles.css`, `app.js`, `llm.js`, `tools.js`) |
+| External access (outbound SSH reverse tunnel, Caddy, no Tailscale, no Windows DDNS) | `docs/NETWORKING.md` | `scripts/taskmaster-tunnel.ps1`, `scripts/deploy-cuteboi.sh` |
+| Backend model, LM Studio setup, OpenAI API, tool-call message format | `docs/LLM_BACKEND.md` | LM Studio on Windows (`granite-tiny` on `127.0.0.1:1234`) |
+| Tool contract, `roll_dice` behavior, adding future tools, loop guards | `docs/TOOLS.md` | `web/tools.js` (implemented), native Kotlin tools (planned) |
+| Verification scripts | `docs/WEB_APP.md` | `scripts/test_web_tools.mjs`, `scripts/e2e_web_chrome.mjs`, `scripts/dev_web_server.py`, `scripts/verify_dice_tools.py` |
+| Visual design language (Subtle Skeuomorphic UI) | `design.md` | `web/styles.css` |
+| Build speed / releases (for native Android work) | `docs/BUILD_PERFORMANCE.md`, `docs/RELEASE_WORKFLOW.md` | Android app module (not yet created) |
 
 ## Overview
 
-Taskmaster is an Android AI chatbot app. Its premise is deliberately small: natural-language chat backed by a locally hosted LLM, with **tool calling** so the model can invoke deterministic functions written in app code — starting with **rolling one or many dice and reporting the average**.
+Taskmaster is an AI chatbot with code-implemented tool calling, starting with rolling dice (`roll_dice`: 1 die, 10 dice averaged, or polyhedral dice).
 
-- **Model backend (running today):** IBM Granite 4.0 H Tiny, **abliterated** variant (`Huihui-granite-4.0-h-tiny-abliterated` Q4_K_S), served by **LM Studio** on the Windows GPU box (`D:\AI\LM Studio`) as model identifier `granite-tiny`, OpenAI-compatible API on port `1234` bound to `0.0.0.0`.
-- **Android app module:** **not created yet** — this repository currently contains documentation, agent conventions, and `scripts/verify_dice_tools.py`. Package/module names below are the agreed plan, not existing code.
+- **Active client (implemented and tested):** a lightweight static **web chat app** in `web/` served from `cuteboi` at `https://eating-shits.dynv6.net/taskmaster/` so the user can open it from outside (mobile cellular data) without installing an APK.
+- **Model backend (running):** IBM Granite 4.0 H Tiny, **abliterated** variant (`Huihui-granite-4.0-h-tiny-abliterated` i1-Q4_K_S), served by **LM Studio** on the Windows GPU box as model identifier `granite-tiny`, bound strictly to loopback `127.0.0.1:1234`.
+- **Transport:** an outbound-only SSH reverse tunnel from Windows to `cuteboi` (`scripts/taskmaster-tunnel.ps1`, Scheduled Task `TaskmasterReverseTunnel`) exposes LM Studio on `cuteboi`'s loopback `127.0.0.1:18080`; Caddy on `cuteboi` serves the static web files and proxies `/taskmaster/v1/*` (with Bearer auth) to that loopback tunnel port.
+- **Native Android app module:** not created yet. The web app proves and reuses the exact OpenAI + `roll_dice` tool-loop contract.
 
-## Planned module and package layout (to create when bootstrapping Gradle)
+## Repository map
 
 ```text
 .
-├── app/                                 # (planned) single Android application module
-│   └── src/main/java/<app.package>/
-│       ├── MainActivity.kt              # (planned) Compose host, settings entry
-│       ├── ui/                          # (planned) chat list, tool-call cards, settings screen
-│       ├── chat/                        # (planned) ChatRepository, conversation history store
-│       ├── llm/                         # (planned) OpenAiClient (OkHttp SSE), ToolLoop, message DTOs
-│       └── tools/                       # (planned) TaskTool interface, ToolRegistry, RollDiceTool
-├── scripts/verify_dice_tools.py         # Existing end-to-end tool-calling verification script
-├── docs/                                # Contracts: LLM backend, networking, tools, build, release
-├── design.md                            # Subtle Skeuomorphic UI rules
+├── web/                            # Static Taskmaster chat client (ES modules, zero build step)
+│   ├── index.html                  # Page shell & settings dialog
+│   ├── styles.css                  # Subtle skeuomorphic theme (design.md)
+│   ├── app.js                      # DOM rendering, localStorage, event wiring (UI only)
+│   ├── llm.js                      # OpenAI fetch + multi-turn tool loop (pure logic)
+│   ├── tools.js                    # roll_dice schema & execution, SYSTEM_PROMPT (pure logic)
+│   └── package.json                # {"type":"module"} for Node tests
+├── scripts/
+│   ├── taskmaster-tunnel.ps1       # Persistent SSH reverse tunnel watchdog + Scheduled Task installer
+│   ├── deploy-cuteboi.sh           # Installs web files into Caddy /data mount & reloads Caddy config
+│   ├── dev_web_server.py           # Local Caddy-equivalent server for testing
+│   ├── test_web_tools.mjs          # Node unit + live LLM integration test for web/tools.js & web/llm.js
+│   ├── e2e_web_chrome.mjs          # Headless Chrome CDP end-to-end test (zero npm deps)
+│   └── verify_dice_tools.py        # Python CLI tool-loop verifier
+├── docs/                           # Backend, networking, tool, web, build, and release contracts
+├── design.md                       # Subtle Skeuomorphic UI rules
 └── .github/workflows/android-build.yml.example
 ```
 
-Planned stack: Kotlin, Jetpack Compose UI following `design.md`, OkHttp + `kotlinx.serialization` for OpenAI-compatible JSON/SSE HTTP, Room (or DataStore for small state) for persisted chat sessions, plain JUnit unit tests for `ToolLoop` and `RollDiceTool`.
-
 ## Data and control flow
 
-1. User sends a chat message in `ui/`; `chat/` appends it to conversation state and persists it.
-2. `llm/ToolLoop` sends `model: "granite-tiny"`, conversation `messages`, and `tools` from `ToolRegistry.openAiToolSpecs()` to `<backend base URL>/chat/completions`.
-3. If the response contains `tool_calls`, `ToolLoop` appends the assistant message verbatim, dispatches each call through `ToolRegistry.dispatch` (validating/clamping arguments, returning error JSON on unknown tools or bad args instead of crashing), appends `role: "tool"` results keyed by `tool_call_id`, and repeats up to `MAX_TOOL_ROUNDS = 4`.
-4. `roll_dice` executes in Kotlin RNG code and returns `{count, sides, rolls, sum, average}`; the model only phrases the final answer.
-5. Final assistant prose (plus collapsible tool-call cards) is rendered in `ui/`.
-
-Backend reachability has two app profiles (see `docs/NETWORKING.md`):
-- **LAN Direct:** phone → `http://192.168.1.6:1234/v1` (pure direct IPv4 on home Wi-Fi).
-- **Remote via cuteboi:** phone → `https://eating-shits.dynv6.net/taskmaster/v1` (cuteboi Caddy HTTPS with Bearer-token check) → Caddy reverse proxy over LAN via direct IPv4 to `http://192.168.1.6:1234`.
+1. Phone browser loads `https://eating-shits.dynv6.net/taskmaster/` from Caddy `file_server`. Bearer token is saved in `localStorage` (or auto-saved once via `?token=...` then scrubbed from URL).
+2. On user message, `web/app.js` calls `runChatTurn` in `web/llm.js`, which sends `model: "granite-tiny"`, `messages` (with `SYSTEM_PROMPT`), and `tools` to `/taskmaster/v1/chat/completions` with `Authorization: Bearer <token>`.
+3. Caddy verifies the Bearer token, strips `/taskmaster` via `uri strip_prefix` (preserving `/v1`), and proxies over HTTP to `http://127.0.0.1:18080`.
+4. cuteboi's SSH reverse tunnel carries the request over the outbound SSH connection to Windows' `127.0.0.1:1234` (LM Studio, `granite-tiny`). LM Studio's runtime applies the Granite chat/tool template and returns OpenAI-format `tool_calls`.
+5. Browser `tools.js` executes `roll_dice` locally in JavaScript (clamping `count` 1–100 and `sides` 2–1000, computing `rolls`, `sum`, and `average` in code). Tool results are appended as `role: "tool"` messages and the loop repeats up to 4 rounds.
+6. Final assistant prose and collapsible dice cards are rendered and persisted to `localStorage`.
 
 ## Persistence and lifecycle
 
-- Persist conversation history, tool-call records, and the selected backend profile (Base URL + bearer token in Android Keystore-backed encrypted storage, never in git or plain logs).
-- A single in-flight user turn may survive process death via persisted pending-turn state; on resume, re-check connectivity and do not blindly re-execute already-recorded tool calls (avoid duplicate dice rolls for the same `tool_call_id`).
+- Browser `localStorage` stores backend config (`taskmaster.cfg.v1`), chat/tool-call history capped to the last 40 messages (`taskmaster.history.v1`), and nothing secret on the server side beyond Caddyfile's token entry.
+- Windows tunnel watchdog (`taskmaster-tunnel.ps1`) restarts `ssh.exe` after disconnects (5s backoff, `ServerAliveInterval=25`), ensures LM Studio listens on `127.0.0.1`, and starts automatically at user logon via Scheduled Task `TaskmasterReverseTunnel`.
+- Both LM Studio (`127.0.0.1`) and the SSH forward (`cuteboi` `127.0.0.1:18080`) are loopback-only; the only public listener is Caddy 443 with TLS and Bearer-token auth on API paths.
 
 ## Important decisions
 
-- **Tools are code, not prompts:** the model only emits structured JSON calls for schemas declared by the app. Arbitrary new tools require a small Kotlin implementation registered in `ToolRegistry`; within declared schemas Granite generalizes well (verified for 1d6, 10d6 average, and 5d20).
-- **Compute numbers in code, not in the LLM:** averages and sums are computed by `RollDiceTool` so the 7B model never averages 10 rolls mentally.
-- **LM Studio handles Granite chat/tool templates:** verified standard OpenAI `tool_calls` and multi-turn `role: "tool"` flows against `granite-tiny`; the Android client uses standard OpenAI message structures rather than custom token parsing.
-- **No Tailscale, no RustDesk hbbs reuse:** Taskmaster traffic must use direct IP / plain HTTPS routes. `hbbs` on cuteboi only serves RustDesk remote-desktop rendezvous and cannot tunnel LM Studio HTTP traffic. IPv4 inbound to the home connection is blocked upstream, so off-LAN access goes through cuteboi's HTTPS Caddy reverse proxy to `192.168.1.6` over LAN.
-- **Existing template contracts still apply:** focused unit tests for deterministic logic, small files (`<500` lines target), UI separated from logic, Gradle parallelism/cache with unlimited CPU worker count (`docs/BUILD_PERFORMANCE.md`), and rolling Obtainium-compatible GitHub Releases once CI is enabled.
+- **Web client first:** a standard web page calling OpenAI-compatible APIs is sufficient for the premise and removes APK build/install/sideload friction for testing from outside. Tools run in client code (`web/tools.js`), so future tools are small JS modules (or Kotlin classes if a native Android client is added later).
+- **Outbound tunnel instead of Windows inbound exposure or Windows DDNS-Go:** copies the exact pattern by which RustDesk already connects from cellular through `cuteboi`, using built-in OpenSSH rather than Tailscale. IPv6 changes on Windows never break the tunnel because Windows initiates the connection.
+- **No `hbbs` reuse for LLM HTTP:** RustDesk's `hbbs`/`hbbr` on cuteboi only broker RustDesk sessions and cannot proxy OpenAI HTTP traffic.
+- **Compute numbers in code, not in the LLM:** `sum` and `average` are computed by `executeTool` so the model never averages rolls mentally.
+- **Security on public URL:** API endpoints behind Caddy require a long random Bearer token (stored outside git); Caddy's existing `/data` volume is reused so deployment never recreates the container or interrupts Memos.
