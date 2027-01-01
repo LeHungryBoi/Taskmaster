@@ -16,6 +16,7 @@ const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), "tm-chrome-"));
 const chrome = spawn(CHROME, [
   "--headless=new",
   "--disable-gpu",
+  "--no-proxy-server",
   "--no-first-run",
   "--no-default-browser-check",
   `--remote-debugging-port=${PORT}`,
