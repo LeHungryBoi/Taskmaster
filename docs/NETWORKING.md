@@ -1,77 +1,58 @@
-# Networking: External Access via Outbound Reverse Tunnel (No Tailscale, No Windows DDNS)
+# Networking: cuteboi ↔ Windows LM Studio & Public Access
 
-How Taskmaster on an Android phone (mobile data / outside the house) reaches LM Studio on the Windows GPU box through `cuteboi`.
+How Taskmaster's browser client reaches Pocket ID and LM Studio. Current design (Pocket ID era) uses **LAN mDNS discovery (`8G.local`) + server-side gateway**; the old SSH reverse tunnel remains documented below as an optional fallback.
 
 ## Hard rules (user-mandated)
 
 - **No Tailscale** anywhere in Taskmaster traffic (`*.ts.net`, `100.x`, Tailscale VPN).
 - **Do NOT install or configure DDNS-Go on the Windows machine.**
-- **Do NOT open public inbound ports on the Windows machine.** Do not rely on Windows Firewall to expose port 1234 to the internet.
-- Must work **from outside** (phone on cellular data), served from `cuteboi`'s public URL.
-- Do not rely on Windows mDNS resolution of `cuteboi.local` (unreliable on Windows); use the `eating-shits.dynv6.net` domain instead of a hardcoded LAN IP.
+- Do not rely on Windows mDNS resolution of `cuteboi.local` — cuteboi → Windows direction uses `8G.local` from Linux (verified working), which is reliable.
+- Keep user data and service state on cuteboi inside `~/data/taskmaster/` unless explicitly authorized.
 
-## Why RustDesk already works from cellular (and the pattern Taskmaster copies)
-
-Verified on both machines:
-
-- Windows RustDesk config (`RustDesk2.toml`) sets `rendezvous_server = 'eating-shits.dynv6.net:21116'` and `relay-server = 'eating-shits.dynv6.net'`.
-- `cuteboi` runs `ddns-go` in Docker, which keeps `eating-shits.dynv6.net` updated to `cuteboi`'s current global IPv6 (AAAA record only, **no A/IPv4 record**). ISP IPv6 prefixes on this connection change over time; `ddns-go` on `cuteboi` absorbs that.
-- The Windows RustDesk client **initiates outbound connections** to `cuteboi`. Nothing on the public internet has to open a new inbound connection to Windows. That is why the phone can remote-desktop Windows over mobile data.
-
-## Taskmaster architecture (same outbound principle, plain OpenSSH + Caddy)
+## Current active path (Pocket ID + gateway + LAN mDNS)
 
 ```text
-Phone browser (cellular, IPv6)
-  |  HTTPS (public 443 on cuteboi, already open & TLS-terminated by Caddy)
+Browser
+  | HTTPS (public) or SSH port-forward (loopback test)
   v
-https://eating-shits.dynv6.net/taskmaster/        -> Caddy file_server (static web page, /data/taskmaster)
-https://eating-shits.dynv6.net/taskmaster/v1/*    -> Caddy checks Bearer token -> http://127.0.0.1:18080
-                                                                       |
-            (SSH reverse tunnel over cuteboi loopback 127.0.0.1:18080)  |
-                                                                       v
-Windows OpenSSH client --(outbound TCP to eating-shits.dynv6.net:222)--> 127.0.0.1:1234 (LM Studio on Windows)
+Taskmaster gateway (server/index.js on cuteboi, currently 127.0.0.1:18081)
+  | 1. Verifies Pocket ID access token (JWT) against Pocket ID JWKS (POCKET_ID_INTERNAL_URL=http://127.0.0.1:14111)
+  | 2. Adds Authorization: Bearer ${LMSTUDIO_API_KEY} from ~/data/taskmaster/.env
+  v
+http://8G.local:1234/v1   <-- mDNS A record resolution on cuteboi to Windows LAN IPv4 (currently 192.168.1.6)
+  v
+LM Studio on Windows GPU box (bound 0.0.0.0:1234, API key required; model granite-tiny)
 ```
 
-### Direction of the tunnel
+### Verified facts (checked on live machines)
 
-- Windows is the SSH **client** and initiates the connection outbound to `eating-shits.dynv6.net:222`.
-- `cuteboi` is the SSH **server**; it listens on its own `127.0.0.1:18080` and forwards that port through the existing connection to Windows `127.0.0.1:1234`. cuteboi never connects to or resolves the Windows PC, so the Windows LAN IP is irrelevant and may change.
-- The tunnel script uses the domain (`CuteboiHost = "eating-shits.dynv6.net"`, overridable via `-CuteboiHost`) instead of a hardcoded LAN IP such as `192.168.1.5`.
-- **cuteboi firewall:** `/etc/nftables.conf` now allows public TCP 222 (`tcp dport 222 accept` under the public service rules, added 2027-01-02) for the reverse tunnel, in addition to LAN/Tailscale/ZeroTier. Windows SSH to `eating-shits.dynv6.net:222` is verified working. Note that cuteboi's sshd still offers password auth; restrict it to key-only auth when convenient, or rely on CrowdSec's sshd rules as mitigation.
+- **Pocket ID on cuteboi:** `avahi-daemon` (0.8) is active, `libnss-mdns` installed, `/etc/nsswitch.conf` has `hosts: files mdns4_minimal [NOTFOUND=return] dns`. `getent ahostsv4 8G.local` returns `192.168.1.6`.
+- **Direct LAN API call from cuteboi:** `curl http://8G.local:1234/v1/models` with `Authorization: Bearer $LMSTUDIO_API_KEY` returns **HTTP 200**; without key returns **401** on Windows.
+- **LM Studio config on Windows:** `~/.lmstudio/.internal/http-server-config.json` has `networkInterface: "0.0.0.0"`, `port: 1234`, `autoStartOnLaunch: true`. LM Studio listens on `0.0.0.0:1234`.
+- **Windows Firewall for LM Studio:** existing `LM Studio` inbound allow rules exist for `lm studio.exe` (TCP/UDP, Profile `Private, Public`, currently no RemoteAddress restriction). Public internet hosts cannot reach Windows directly through the router/NAT, but tightening the rule to Private profile + source `192.168.1.0/24` is recommended when convenient (requires admin PowerShell; not changed tonight).
 
-### Verified facts
+### Why mDNS `8G.local` instead of static IP or reverse tunnel?
 
-- `cuteboi` has `ddns-go` maintaining `eating-shits.dynv6.net` with an AAAA record only; public HTTPS 443 works from Windows over IPv6. `cuteboi`'s LAN IPv4 is dynamic DHCP; do not hardcode it in Taskmaster scripts.
-- From Windows, SSH to `eating-shits.dynv6.net:222` succeeds (public TCP 222 allowed in `/etc/nftables.conf` since 2027-01-02). The SSH 222 listener is configured on `cuteboi` via `/etc/ssh/sshd_config.d/port.conf`.
-- LM Studio on Windows is bound strictly to **`127.0.0.1:1234`** (`lms server start --port 1234 --bind 127.0.0.1`). It is not listening on LAN or public interfaces at all.
-- Reverse tunnel mapping `cuteboi` `127.0.0.1:18080` -> Windows `127.0.0.1:1234` is **verified end-to-end**: `GET /v1/models` and `POST /v1/chat/completions` both succeeded from `cuteboi` through the tunnel.
-- Caddy runs as Docker container `caddy` with `network_mode: host` and volumes `./Caddyfile:/etc/caddy/Caddyfile:ro`, `./data:/data`, and `/dev/shm/caddy:/var/log/caddy`. Therefore:
-  - `127.0.0.1:18080` inside Caddy is `cuteboi`'s loopback (where the SSH `-R` forward listens).
-  - Static files placed in `/home/fatty/data/caddy/data/taskmaster` on the host appear at `/data/taskmaster` inside the Caddy container **with zero docker-compose changes and zero container restart**. The canonical project install lives at `/home/fatty/data/taskmaster/` (`web/`, `token`, `pairing.svg`, `MAINTENANCE.md`, `scripts/`); `deploy-cuteboi.sh` copies `web/` into Caddy's data mount.
+- Windows DHCP IPv4 may change; `8G.local` follows automatically without touching router DHCP settings, router passwords, or Tailscale.
+- Uses standard multicast DNS already supported by Windows 11 and already configured on cuteboi.
 
-### Caddy routing block (installed by `scripts/deploy-cuteboi.sh`)
+## Legacy / optional fallback: outbound SSH reverse tunnel
 
-- `redir /taskmaster /taskmaster/` so relative asset paths resolve cleanly.
-- `handle /taskmaster/v1/*`: `uri strip_prefix /taskmaster` (strips ONLY `/taskmaster`, keeping `/v1/chat/completions`), requires `Authorization: Bearer <token>` (token read from `~/data/taskmaster/token`), `reverse_proxy http://127.0.0.1:18080` with `flush_interval -1` (supports SSE streaming if enabled later).
-- `handle_path /taskmaster/*`: `root * /data/taskmaster` + `file_server` for `index.html`, `app.js`, etc.
-- Existing Memos route (`handle { reverse_proxy 127.0.0.1:5230 }`) and `/auth/admin` ACL remain untouched below the Taskmaster blocks.
+- Scripts: `scripts/taskmaster-tunnel.ps1` (Windows) and old Caddy block pattern (`-R 127.0.0.1:18080:127.0.0.1:1234` to `eating-shits.dynv6.net:222`).
+- **Current state:** NOT active — nothing listens on cuteboi's `127.0.0.1:18080`, and Scheduled Task `TaskmasterReverseTunnel` is not registered on Windows (removed by user).
+- If ever needed as a fallback when away from the LAN: run `powershell -ExecutionPolicy Bypass -File scripts\taskmaster-tunnel.ps1 -InstallStartup` on Windows and point gateway `LMSTUDIO_BASE_URL` to `http://127.0.0.1:18080/v1` in `.env` (`LMSTUDIO_API_KEY` is still sent by gateway and validated by LM Studio).
 
-### Windows tunnel persistence
+## Public domain, DNS & HTTPS on cuteboi
 
-`scripts/taskmaster-tunnel.ps1` runs an infinite reconnect loop around Windows built-in `ssh.exe` (`-N -T -R 127.0.0.1:18080:127.0.0.1:1234 -p 222 ... fatty@eating-shits.dynv6.net`, keepalives every 25s, `ExitOnForwardFailure=yes`) and restarts LM Studio on `127.0.0.1` if not listening. It resolves the domain on every reconnect, so cuteboi's LAN IP changes never matter. The LM Studio binary defaults to `$env:LMS_EXE`, `%LOCALAPPDATA%\LM Studio\...\lms.exe`, or `D:\AI\LM Studio\...\lms.exe`.
-
-It is registered as current-user logon Scheduled Task **`TaskmasterReverseTunnel`** (no admin needed, independent of any agent shell). Remove with `powershell -File scripts/taskmaster-tunnel.ps1 -UninstallStartup`.
-
-## Caveat: IPv6-only public domain
-
-`eating-shits.dynv6.net` has only an AAAA record. Phones on China mainland 4G/5G have IPv6 (and the user already accesses `eating-shits.dynv6.net` over mobile data). A purely IPv4-only network without IPv6 cannot open that domain directly — if that ever becomes a requirement, add a dual-stack domain on cuteboi or a small dual-stack relay in front, never Tailscale.
+- Public domain: `eating-shits.dynv6.net` — registered free at **dynv6.com**, AAAA-only, maintained by `ddns-go` Docker container (`~/data/ddns-go`) on cuteboi.
+- `ddns-go` keeps the root zone `eating-shits.dynv6.net` updated; additional subdomains (like `pocketid.eating-shits.dynv6.net` for Pocket ID, since Pocket ID `APP_URL` cannot contain a path) can be added in dynv6 panel under **Records → Add Record** (CNAME to `eating-shits.dynv6.net` follows prefix updates automatically).
+- System Caddy runs as Docker container `caddy` with `network_mode: host`, mounting `~/data/caddy/Caddyfile` (container path `/etc/caddy/Caddyfile`, read-only) and `./data:/data`. Active Caddyfile currently contains **only Memos** (`reverse_proxy 127.0.0.1:5230` plus `/auth/admin` ACL) — untouched by tonight's Pocket ID work.
+- To expose Taskmaster at `https://eating-shits.dynv6.net/taskmaster/` (and Pocket ID at its own HTTPS hostname), follow `docs/POCKET_ID.md` §6 (backed-up Caddyfile change + `caddy validate` + `reload`, never container restart, never touching Memos routes).
 
 ## CrowdSec `401` brute-force ban interaction (important)
 
-`cuteboi` runs **CrowdSec** with `crowdsec-firewall-bouncer` (`nftables` drop sets). Its `LePresidente/http-generic-401-bf` scenario bans a source IP for **4 hours across all protocols** after a burst of ~6 HTTP `401` responses from that IP seen in Caddy's JSON access log (`/dev/shm/caddy/access.log`). This is **log-based, not an API integration**: Caddy simply runs `respond 401` for missing/wrong Bearer tokens in the Taskmaster block; CrowdSec parses those log lines and its nftables bouncer drops the source IP on all ports. This was observed directly on 2027-01-02: repeated unauthenticated probes from Windows' IPv6 caused CrowdSec to ban `2408:8248:607:9760:8bd5:b2b9:a12e:b309`, which made both HTTPS 443 and ICMPv6 to `cuteboi` time out while LAN IPv4 kept working.
+`cuteboi` runs **CrowdSec** with `crowdsec-firewall-bouncer` (`nftables` drop sets). Scenario `LePresidente/http-generic-401-bf` bans a source IP for **4 hours across all protocols** after a burst of HTTP `401` responses in Caddy's JSON access log.
 
-Mitigations implemented:
-- Web UI (`web/app.js`) **never calls `/models` or `/chat/completions` without a token**: when no token is configured, the status pill shows `未设置令牌` and makes zero network requests.
-- Settings "测试连接" button is rate-limited client-side (3s cooldown) and warns against repeated retries.
-- First-load token sharing uses URL fragment `#token=` so tokens never enter Caddy access logs; `scripts/pair.mjs` prints a QR code (and optionally SVG) for that URL.
-- Other pre-existing CrowdSec bans on random internet IPs were left untouched. If a legitimate device gets banned by accident, unban only that IP on cuteboi with `sudo cscli decisions delete --ip <IP>`.
+- Taskmaster's web UI **never calls `/v1/*` without a Pocket ID session token** (verified by E2E network-event assertion). Status pill shows `未登录` and login banner is shown instead.
+- On expired tokens, `app.js` uses the refresh token first, then retries at most once on `401`, and never loops.
+- Do not run scripts that repeatedly hit `/v1/*` without a valid Pocket ID token; such probes through Caddy will get your IP banned.

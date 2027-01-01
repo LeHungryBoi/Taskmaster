@@ -2,13 +2,14 @@
 
 Taskmaster is an AI chatbot with code-implemented tool calling — starting with rolling dice (1 die, 10 dice averaged, or polyhedral dice). It talks to an **abliterated IBM Granite 4.0 H Tiny** model served by **LM Studio** on a Windows GPU box.
 
-You can use it as a **web chat app** (`web/`) served from the `cuteboi` Linux box at `https://eating-shits.dynv6.net/taskmaster/`, reachable from outside (cellular data) through an **outbound-only SSH reverse tunnel** to `eating-shits.dynv6.net` — no hardcoded LAN IP, no Tailscale, no DDNS-Go on Windows, no public inbound ports on Windows.
+You can use it as a **web chat app** (`web/`) on the `cuteboi` Linux box with **Pocket ID passkey login** (OIDC Authorization Code + PKCE) and a small zero-dependency token-verifying gateway (`server/`) that reaches LM Studio on Windows directly over LAN mDNS (`http://8G.local:1234/v1`) with `LMSTUDIO_API_KEY` kept server-side — no Tailscale, no DDNS-Go on Windows, no manual token pairing.
 
+- **Pocket ID setup, testing, go-live & rollback (current setup):** [`docs/POCKET_ID.md`](docs/POCKET_ID.md)
 - Architecture and navigation: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - LM Studio backend & verified model/tool setup: [`docs/LLM_BACKEND.md`](docs/LLM_BACKEND.md)
 - Direct-IP networking & cuteboi Caddy remote access: [`docs/NETWORKING.md`](docs/NETWORKING.md)
 - Tool contract & `roll_dice` spec: [`docs/TOOLS.md`](docs/TOOLS.md)
-- Web app guide, deployment layout (`~/data/taskmaster`), token file & QR pairing: [`docs/WEB_APP.md`](docs/WEB_APP.md)
+- Web app guide, deployment layout (`~/data/taskmaster`) & verification: [`docs/WEB_APP.md`](docs/WEB_APP.md)
 - Complete Taskmaster + cuteboi environment / `~/data` documentation: [`SETUP.md`](SETUP.md)
 - Verify live tool calling: `python3 scripts/verify_dice_tools.py http://127.0.0.1:1234`
 

@@ -27,10 +27,21 @@
         </div>
       </div>
       <div class="topbar-actions">
-        <span id="status-pill" class="status-pill offline">未连接</span>
+        <span id="status-pill" class="status-pill offline">未登录</span>
+        <button id="btn-login" class="send-btn small" type="button" hidden>Pocket ID 登录</button>
+        <span id="user-label" class="user-label" hidden></span>
+        <button id="btn-logout" class="icon-btn" type="button" hidden>退出</button>
         <button id="btn-settings" class="icon-btn" type="button" title="设置">设置</button>
       </div>
     </header>
+
+    <div id="login-banner" class="login-banner panel" hidden>
+      <div class="login-banner-text">
+        <strong>使用 Passkey 安全登录</strong>
+        <p id="login-banner-hint" class="hint">本页面通过 Pocket ID 验证身份（指纹、人脸、PIN 或硬件安全密钥），无需再手动粘贴令牌。</p>
+      </div>
+      <button id="btn-login-banner" class="send-btn" type="button">使用 Pocket ID 登录</button>
+    </div>
 
     <main id="chat" class="chat" aria-live="polite"></main>
 
@@ -55,15 +66,12 @@
 
   <dialog id="settings-dialog" class="settings-dialog panel">
     <form method="dialog" class="settings-form">
-      <h2>后端连接设置</h2>
-      <p class="hint">默认走当前网页同源的 <code>./v1</code>（由 cuteboi 的 Caddy 转发到家里的模型）。令牌保存在本浏览器 localStorage。注意：服务器开启了 CrowdSec，短时间内多次返回 401 会触发 IP 临时封禁。</p>
-      <label>
-        访问令牌 (Bearer Token)
-        <input id="cfg-token" type="password" placeholder="粘贴访问令牌" autocomplete="off" />
-      </label>
+      <h2>连接设置</h2>
+      <p id="cfg-user" class="hint"></p>
+      <p class="hint">登录由 Pocket ID（passkey）负责，页面自动携带 access token，不再手动保存静态令牌。默认 API 地址为当前网页同源的 <code>./v1</code>（由网关校验 token 后转发到家里的 LM Studio）。</p>
       <label>
         API 基础地址（留空用默认相对路径）
-        <input id="cfg-base" type="url" placeholder="默认：https://域名/taskmaster/v1" />
+        <input id="cfg-base" type="url" placeholder="默认：同源 ./v1" />
       </label>
       <label>
         模型标识

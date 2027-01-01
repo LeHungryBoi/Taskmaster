@@ -1,0 +1,5 @@
+{
+  "name": "taskmaster-gateway",
+  "private": true,
+  "type": "module"
+}

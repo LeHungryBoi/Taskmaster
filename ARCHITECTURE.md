@@ -6,70 +6,86 @@
 
 | Task area | Read first | Code / assets |
 |-----------|------------|---------------|
-| Web chat client (UI, dice cards, browser tool loop) | `docs/WEB_APP.md` | `web/` (`index.html`, `styles.css`, `app.js`, `llm.js`, `tools.js`) |
-| External access (outbound SSH reverse tunnel to `eating-shits.dynv6.net`, Caddy, no Tailscale, no Windows DDNS) | `docs/NETWORKING.md` | `scripts/taskmaster-tunnel.ps1`, `scripts/deploy-cuteboi.sh` |
-| Token storage, deploy layout, phone QR pairing | `docs/WEB_APP.md` | `scripts/deploy-cuteboi.sh`, `scripts/pair.mjs`, `scripts/qr.mjs` |
-| Backend model, LM Studio setup, OpenAI API, tool-call message format | `docs/LLM_BACKEND.md` | LM Studio on Windows (`granite-tiny` on `127.0.0.1:1234`) |
-| Tool contract, `roll_dice` behavior, adding future tools, loop guards | `docs/TOOLS.md` | `web/tools.js` (implemented), native Kotlin tools (planned) |
-| Full environment / Linux box documentation | root `SETUP.md` | `~/data/taskmaster`, cuteboi `~/data` layout, CrowdSec, backups |
-| Verification scripts | `docs/WEB_APP.md` | `scripts/test_web_tools.mjs`, `scripts/e2e_web_chrome.mjs`, `scripts/dev_web_server.py`, `scripts/verify_dice_tools.py` |
+| Pocket ID passkey login, token-verifying gateway, deployment & rollback | `docs/POCKET_ID.md` | `web/auth.js`, `server/`, `scripts/setup-pocket-id.mjs`, `scripts/pocketid-user-service.sh`, `scripts/deploy-cuteboi.sh`, `scripts/rollback-caddy-pocketid.sh` |
+| Web chat client (UI, dice cards, browser tool loop) | `docs/WEB_APP.md` | `web/` (`index.html`, `styles.css`, `app.js`, `auth.js`, `llm.js`, `tools.js`) |
+| Taskmaster spec / whiteboard | root `SPEC.md` | — |
+| LAN discovery (mDNS `8G.local` from cuteboi → Windows) | `docs/POCKET_ID.md`, `docs/NETWORKING.md` | `LMSTUDIO_BASE_URL=http://8G.local:1234/v1` on cuteboi |
+| Legacy outbound SSH reverse tunnel (no Tailscale; optional fallback, not active now) | `docs/NETWORKING.md` | `scripts/taskmaster-tunnel.ps1` |
+| Backend model, LM Studio setup, OpenAI API, tool-call message format | `docs/LLM_BACKEND.md` | LM Studio on Windows (`granite-tiny`, API key required, LAN `0.0.0.0:1234`) |
+| Tool contract, `roll_dice` behavior, adding future tools, loop guards | `docs/TOOLS.md` | `web/tools.js` (implemented) |
+| Full environment / Linux box documentation | root `SETUP.md` | `~/data/taskmaster`, cuteboi `~/data` layout |
+| Verification scripts | `docs/POCKET_ID.md`, `docs/WEB_APP.md` | `scripts/test_jwt_verifier.mjs`, `scripts/test_web_auth.mjs`, `scripts/test_gateway.mjs`, `scripts/e2e_pocketid_chrome.mjs`, `scripts/test_web_tools.mjs` |
 | Visual design language (Subtle Skeuomorphic UI) | `design.md` | `web/styles.css` |
-| Build speed / releases (for native Android work) | `docs/BUILD_PERFORMANCE.md`, `docs/RELEASE_WORKFLOW.md` | Android app module (not yet created) |
 
 ## Overview
 
-Taskmaster is an AI chatbot with code-implemented tool calling, starting with rolling dice (`roll_dice`: 1 die, 10 dice averaged, or polyhedral dice).
+Taskmaster is an AI chatbot with code-implemented tool calling (starting with `roll_dice`).
 
-- **Active client (implemented and tested):** a lightweight static **web chat app** in `web/` served from `cuteboi` at `https://eating-shits.dynv6.net/taskmaster/` so the user can open it from outside (mobile cellular data) without installing an APK.
-- **Model backend (running):** IBM Granite 4.0 H Tiny, **abliterated** variant (`Huihui-granite-4.0-h-tiny-abliterated` i1-Q4_K_S), served by **LM Studio** on the Windows GPU box as model identifier `granite-tiny`, bound strictly to loopback `127.0.0.1:1234`.
-- **Transport:** an outbound-only SSH reverse tunnel from Windows to `eating-shits.dynv6.net:222` (`scripts/taskmaster-tunnel.ps1`, Scheduled Task `TaskmasterReverseTunnel`) exposes LM Studio on `cuteboi`'s loopback `127.0.0.1:18080`; Caddy on `cuteboi` serves the static web files and proxies `/taskmaster/v1/*` (with Bearer auth) to that loopback tunnel port. cuteboi does not resolve the Windows PC; Windows resolves cuteboi's domain, so neither side hardcodes a LAN IP; cuteboi allows public TCP 222 for the tunnel (opened 2027-01-02).
-- **Native Android app module:** not created yet. The web app proves and reuses the exact OpenAI + `roll_dice` tool-loop contract.
-- **Server layout on cuteboi:** project state lives in `~/data/taskmaster/` (`web/`, `token`, `pairing.svg`, `MAINTENANCE.md`, `scripts/`), per the host's `~/data/<project>/` + project-level `MAINTENANCE.md` convention; Caddy's existing `./data:/data` mount serves the copied files at `/data/taskmaster` (`docs/WEB_APP.md`).
+- **Active client:** lightweight static **web chat app** in `web/` (ES modules, zero build step, no external CDN scripts). It authenticates the user with **Pocket ID passkeys** via OIDC Authorization Code + PKCE (public client, no client secret) and executes `roll_dice` locally in the browser.
+- **Token-verifying gateway:** `server/` is a zero-dependency Node (≥20) HTTP service that verifies Pocket ID access tokens against Pocket ID JWKS and injects `LMSTUDIO_API_KEY` server-side when proxying allowed `/v1/*` calls to LM Studio. It also serves the static `web/` files and `GET /api/auth-config`. Nothing secret is ever sent to browser JavaScript.
+- **Model backend (running):** `Huihui-granite-4.0-h-tiny-abliterated-i1` loaded in LM Studio on the Windows GPU box with identifier `granite-tiny`, bound to `0.0.0.0:1234` with LM Studio API-key enforcement enabled (`LMSTUDIO_API_KEY` required).
+- **cuteboi → Windows transport (active):** cuteboi resolves Windows via LAN **mDNS hostname `8G.local`** (`libnss-mdns` + `avahi-daemon` already present on cuteboi) and calls `http://8G.local:1234/v1` with `LMSTUDIO_API_KEY`. No hardcoded Windows LAN IP and no Tailscale. The old outbound SSH reverse tunnel (`127.0.0.1:18080`) is **not currently running** and `TaskmasterReverseTunnel` is not registered; `scripts/taskmaster-tunnel.ps1` remains as an optional fallback.
+- **Deployment state on cuteboi:** user-space **Pocket ID v3.6.0 binary** and **gateway** run as user `fatty` inside `~/data/taskmaster/` (loopback `127.0.0.1:14111` and `127.0.0.1:18081`, managed by `scripts/pocketid-user-service.sh`). System Caddy (`eating-shits.dynv6.net` on ports 80/443) is **unchanged** and still serves Memos only. The cutover command `sudo bash ~/data/taskmaster/scripts/deploy-cuteboi.sh` (backs up Caddyfile, reverse-proxies `/taskmaster/*` to gateway, validates/reloads with auto-rollback) is prepared and ready to run manually.
 
 ## Repository map
 
 ```text
 .
-├── web/                            # Static Taskmaster chat client (ES modules, zero build step)
-│   ├── index.html                  # Page shell & settings dialog
-│   ├── styles.css                  # Subtle skeuomorphic theme (design.md)
-│   ├── app.js                      # DOM rendering, localStorage, event wiring (UI only)
-│   ├── llm.js                      # OpenAI fetch + multi-turn tool loop (pure logic)
+├── web/                            # Static client (ES modules, zero build step)
+│   ├── index.html                  # Page shell: header/status pill, login banner, chat, chips, settings dialog
+│   ├── styles.css                  # Subtle Skeuomorphic theme (design.md)
+│   ├── app.js                      # UI/DOM only: rendering, localStorage, PKCE redirect/callback, token refresh, logout
+│   ├── auth.js                     # Pure OIDC PKCE logic (S256, authorize URL, code exchange, refresh, revoke, claim decode)
+│   ├── llm.js                      # OpenAI fetch + multi-turn tool loop (pure logic; attaches Bearer token passed by app.js)
 │   ├── tools.js                    # roll_dice schema & execution, SYSTEM_PROMPT (pure logic)
 │   └── package.json                # {"type":"module"} for Node tests
+├── server/                         # Pocket ID token-verifying gateway (Node 20+ built-ins only, zero npm deps)
+│   ├── index.js                    # Entry point (loads .env, starts HTTP listener)
+│   ├── config.js                   # .env parser, config validation, public auth-config payload
+│   ├── app.js                      # HTTP routing: /healthz, /api/auth-config, /v1/* proxy, static files (optional basePath)
+│   ├── jwt-verifier.js             # JWKS fetch/cache/rotation + JWT signature (RS256/PS256/ES256/EdDSA) & claim validation
+│   ├── upstream.js                 # Allowlisted LM Studio proxy with server-side LMSTUDIO_API_KEY injection
+│   ├── static-files.js             # Safe static file serving from web/ (blocks dotfiles/traversal)
+│   └── package.json                # {"type":"module"}
 ├── scripts/
-│   ├── taskmaster-tunnel.ps1       # Persistent SSH reverse tunnel watchdog + Scheduled Task installer
-│   ├── deploy-cuteboi.sh           # Installs into ~/data/taskmaster + Caddy /data mount, manages token, reloads Caddy
-│   ├── pair.mjs                    # Phone pairing QR (reads token file; prints half-block QR + optional SVG)
-│   ├── qr.mjs                      # Zero-dependency QR encoder/renderer (byte mode, ECC L, v1-v5)
-│   ├── dev_web_server.py           # Local Caddy-equivalent server for testing
-│   ├── test_web_tools.mjs          # Node unit + live LLM integration test for web/tools.js & web/llm.js
-│   ├── e2e_web_chrome.mjs          # Headless Chrome CDP end-to-end test (zero npm deps)
-│   └── verify_dice_tools.py        # Python CLI tool-loop verifier
-├── docs/                           # Backend, networking, tool, web, build, and release contracts
-├── design.md                       # Subtle Skeuomorphic UI rules
-└── .github/workflows/android-build.yml.example
+│   ├── setup-pocket-id.mjs         # Idempotent Pocket ID provisioning via REST API + X-API-Key (group, user, public client, one-time login URL, .env update)
+│   ├── pocketid-user-service.sh    # Unprivileged start/stop/status for Pocket ID + gateway inside ~/data/taskmaster (no root/systemd)
+│   ├── deploy-cuteboi.sh           # `--user` non-root sync+restart; root mode adds backed-up Caddy cutover with auto-rollback
+│   ├── rollback-caddy-pocketid.sh  # Restore backed-up Caddyfile and reload (optional --stop-services)
+│   ├── e2e_pocketid_chrome.mjs     # Real passkey E2E via Chrome CDP virtual WebAuthn authenticator (zero npm deps)
+│   ├── test_jwt_verifier.mjs       # Offline JWT/JWKS unit tests
+│   ├── test_web_auth.mjs           # Offline web/auth.js PKCE & .env tests
+│   ├── test_gateway.mjs            # Gateway integration tests with mock JWKS and mock LM Studio
+│   └── test_web_tools.mjs          # Node unit + live LLM tool-loop test (reads LMSTUDIO_API_KEY from env)
+├── docs/                           # Backend, networking, Pocket ID, web, tool, build, and release contracts
+├── SPEC.md                         # Project spec / whiteboard
+└── design.md                       # Subtle Skeuomorphic UI rules
 ```
 
 ## Data and control flow
 
-1. Phone browser loads `https://eating-shits.dynv6.net/taskmaster/` from Caddy `file_server`. Bearer token is saved in `localStorage` (or auto-saved once via `#token=...` URL fragment from the pairing QR generated by `scripts/pair.mjs`, which is never sent to the server or logged by Caddy, then scrubbed from the address bar).
-2. On user message, `web/app.js` calls `runChatTurn` in `web/llm.js`, which sends `model: "granite-tiny"`, `messages` (with `SYSTEM_PROMPT`), and `tools` to `/taskmaster/v1/chat/completions` with `Authorization: Bearer <token>`.
-3. Caddy verifies the Bearer token, strips `/taskmaster` via `uri strip_prefix` (preserving `/v1`), and proxies over HTTP to `http://127.0.0.1:18080`.
-4. cuteboi's SSH reverse tunnel carries the request over the outbound SSH connection to Windows' `127.0.0.1:1234` (LM Studio, `granite-tiny`). LM Studio's runtime applies the Granite chat/tool template and returns OpenAI-format `tool_calls`.
-5. Browser `tools.js` executes `roll_dice` locally in JavaScript (clamping `count` 1–100 and `sides` 2–1000, computing `rolls`, `sum`, and `average` in code). Tool results are appended as `role: "tool"` messages and the loop repeats up to 4 rounds.
-6. Final assistant prose and collapsible dice cards are rendered and persisted to `localStorage`.
+1. Browser loads Taskmaster from gateway (`/` directly, or `/taskmaster/` through Caddy `handle_path` once cut over). On startup `web/app.js` fetches `./api/auth-config` from gateway (`issuer`, `clientId`, `scopes`, endpoints — all public info). If no session, it shows the login banner and **sends zero `/v1/*` requests**.
+2. Clicking login generates a 32-byte random PKCE `code_verifier` (S256 challenge via Web Crypto) and strong random `state` (Pocket ID rejects weak state strings), stores them in `sessionStorage`, and navigates to `${POCKET_ID_ISSUER}/authorize`.
+3. Pocket ID verifies the user's passkey, checks that the user is in the `taskmaster-users` group (or configured allowed groups), and redirects back to the app's exact callback URL with `code` and `state`.
+4. Browser validates `state`, exchanges `code` + `code_verifier` at Pocket ID's `/api/oidc/token` (CORS `*` on token endpoint) for a JWT access token (`typ: at+jwt`) + refresh token + ID token. Session is persisted in `localStorage` (`taskmaster.oidc.v1`); expired tokens are refreshed automatically via `/api/oidc/token` (`grant_type=refresh_token`) with rotation support, and a single 401 triggers one forced refresh + retry.
+5. Browser calls `<baseUrl>/chat/completions` with `Authorization: Bearer <Pocket ID access token>`. The gateway verifies signature via JWKS and checks `iss`, `aud` (contains `clientId`), `client_id` claim, `exp`/`nbf`, real-user `sub` (rejects `client-` machine subjects), and `openid` scope. Invalid tokens get `401` and never reach LM Studio.
+6. Verified requests are forwarded to `LMSTUDIO_BASE_URL` (`http://8G.local:1234/v1` on cuteboi) with `Authorization: Bearer ${LMSTUDIO_API_KEY}` read from `~/data/taskmaster/.env` (mode 600). Only OpenAI-compatible model/chat/completions/embeddings subpaths are allowed.
+7. On `tool_calls`, browser executes `roll_dice` locally in `web/tools.js` (computing rolls/sum/average in JS), appends `role: "tool"` messages, and loops (max 4 rounds) until final assistant text.
 
 ## Persistence and lifecycle
 
-- Browser `localStorage` stores backend config (`taskmaster.cfg.v1`), chat/tool-call history capped to the last 40 messages (`taskmaster.history.v1`). Server-side the Bearer token lives only in `~/data/taskmaster/token` (mode 600) and the Caddyfile block generated from it; `pairing.svg` (mode 600) contains it for scanning.
-- Windows tunnel watchdog (`taskmaster-tunnel.ps1`) restarts `ssh.exe` after disconnects (5s backoff, `ServerAliveInterval=25`), ensures LM Studio listens on `127.0.0.1`, and starts automatically at user logon via Scheduled Task `TaskmasterReverseTunnel`.
-- Both LM Studio (`127.0.0.1`) and the SSH forward (`cuteboi` `127.0.0.1:18080`) are loopback-only; the only public listener is Caddy 443 with TLS and Bearer-token auth on API paths.
+- **Pocket ID state:** SQLite DB under `~/data/taskmaster/pocket-id/db/` plus `pocket-id/pocket-id.env` (mode 600, holds `APP_URL`, `PORT`, `HOST=127.0.0.1`, `ENCRYPTION_KEY`, `STATIC_API_KEY`, DB/cache/upload paths). Both files must be backed up together; losing `ENCRYPTION_KEY` makes signing keys/secrets unrecoverable. Passkeys are bound to `APP_URL`'s hostname.
+- **Gateway state:** `~/data/taskmaster/.env` (mode 600) holds `LMSTUDIO_API_KEY`, `LMSTUDIO_BASE_URL`, `POCKET_ID_ISSUER`, `POCKET_ID_INTERNAL_URL` (loopback address used only by gateway to fetch JWKS, avoiding NAT hairpin), `POCKET_ID_CLIENT_ID`. Non-secret auth config is also mirrored into the browser via `/api/auth-config`.
+- **Browser state:** `taskmaster.oidc.v1` (OIDC tokens & display user in `localStorage`), `taskmaster.pkce.v1` (pending verifier/state in `sessionStorage`), `taskmaster.cfg.v1` (baseUrl/model only — no manual token field), `taskmaster.history.v1` (chat history, last 40 messages).
+- **User-space processes:** `scripts/pocketid-user-service.sh` keeps PID files in `run/` and logs in `logs/` inside `~/data/taskmaster`. Pocket ID's env is sourced inside a subshell so its `PORT`/`APP_URL` never leak into the gateway's environment. `stop` only kills PIDs whose `/proc/<pid>/cmdline` matches the expected service marker.
+- **Windows LAN exposure:** LM Studio listens on `0.0.0.0:1234` with API-key auth required (unauthenticated `/v1/models` returns 401; with `LMSTUDIO_API_KEY` returns 200). Windows Firewall `LM Studio` rule currently allows Private/Public profiles on LAN; inbound internet access is blocked by NAT/routing on Windows, and no public tunnel points to port 1234.
 
 ## Important decisions
 
-- **Web client first:** a standard web page calling OpenAI-compatible APIs is sufficient for the premise and removes APK build/install/sideload friction for testing from outside. Tools run in client code (`web/tools.js`), so future tools are small JS modules (or Kotlin classes if a native Android client is added later).
-- **Outbound tunnel instead of Windows inbound exposure or Windows DDNS-Go:** copies the exact pattern by which RustDesk already connects from cellular through `cuteboi`, using built-in OpenSSH rather than Tailscale. IPv6 changes on Windows never break the tunnel because Windows initiates the connection.
-- **No `hbbs` reuse for LLM HTTP:** RustDesk's `hbbs`/`hbbr` on cuteboi only broker RustDesk sessions and cannot proxy OpenAI HTTP traffic.
-- **Compute numbers in code, not in the LLM:** `sum` and `average` are computed by `executeTool` so the model never averages rolls mentally.
-- **Security on public URL:** API endpoints behind Caddy require a long random Bearer token stored in `~/data/taskmaster/token` outside git (not passed on CLI). Unauthenticated API requests get a plain Caddy `401`, which CrowdSec parses from Caddy's JSON access log and bans after repeated hits (`docs/NETWORKING.md`). Caddy's existing `/data` volume is reused so deployment never recreates the container or interrupts Memos.
+- **Pocket ID passkey login instead of shared static Bearer tokens + QR pairing:** users authenticate with their own passkey; only members of the allowed group can sign in to the `Taskmaster Web` client (enforced by Pocket ID at `/authorize`). The old manual token field and `#token=` pairing flow are removed from the web app (`pair.mjs`/`qr.mjs` kept as unused legacy files).
+- **Public OIDC client + PKCE S256 directly from browser, verified on gateway:** Pocket ID token endpoints send `Access-Control-Allow-Origin: *` and accept public client auth `none`, so no client secret is needed in browser code. Validation happens on the server-side gateway (JWKS signature + issuer/audience/client checks), which is the only component holding `LMSTUDIO_API_KEY`.
+- **No Pocket ID npm SDK / no external dependencies:** standard OIDC + Web Crypto in browser and Node `crypto` in gateway; keeps static `web/` build-free and makes gateway small and auditable.
+- **LAN mDNS (`8G.local`) to LM Studio instead of SSH reverse tunnel:** Linux resolves Windows by hostname (`libnss-mdns` already configured on cuteboi), so Windows DHCP IP changes don't matter. No Tailscale and no Windows inbound public port exposure.
+- **Non-root user services on cuteboi, Caddy isolated behind an explicit cutover script:** services run on loopback as user `fatty` inside `~/data/taskmaster`. System Caddy can either be left untouched (SSH port-forward access) or switched over via `sudo bash deploy-cuteboi.sh` with dated backups, validation, and automatic rollback on failure — never bypassing gateway auth via `file_server`.
+- **Compute numbers in code, not in the LLM:** `sum` and `average` are computed by `executeTool` in JS.
+- **No unauthenticated probes (CrowdSec safety):** UI sends zero `/v1` requests when logged out (verified by E2E network event assertion); test connection button has a 3s cooldown.

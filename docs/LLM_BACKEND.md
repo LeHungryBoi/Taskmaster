@@ -12,7 +12,7 @@ Contract for Taskmaster's language-model backend. The Android app talks to **LM 
 | Active model | `mradermacher/Huihui-granite-4.0-h-tiny-abliterated-i1-GGUF` (`Huihui-granite-4.0-h-tiny-abliterated.i1-Q4_K_S.gguf`, ~3.8 GB, `granitehybrid` architecture, 64x994M MoE) |
 | Loaded model identifier (API `model` field) | `granite-tiny` (also reachable as `huihui-granite-4.0-h-tiny-abliterated-i1`) |
 | Load settings verified | `--context-length 8192 --gpu max` (~3.72 GiB resident; host has 24 GB RAM and an RX 580 4 GB, CPU+GPU hybrid offload handled by LM Studio) |
-| Server bind / port | `127.0.0.1:1234` (loopback only on Windows by design — external access goes through the SSH reverse tunnel, see `docs/NETWORKING.md`) |
+| Server bind / port | `0.0.0.0:1234` (LAN-accessible with LM Studio API keys enabled; cuteboi gateway connects via `http://8G.local:1234/v1` with `LMSTUDIO_API_KEY`; loopback `127.0.0.1:1234` also works locally) |
 
 ### Start / reload commands (Git Bash on Windows)
 
@@ -26,7 +26,9 @@ LMS="D:/AI/LM Studio/resources/app/.webpack/lms.exe"
 
 Note: restarting the LM Studio server does not necessarily unload a loaded model; re-running `lms load` with the same `--identifier` reports `identifier granite-tiny already exists`, which is harmless. Use `lms ps` to check what is loaded.
 
-Because LM Studio binds only to `127.0.0.1` and the SSH reverse tunnel connects to that loopback port locally, **no Windows Firewall inbound rules are added or needed**. Never rebind LM Studio to `0.0.0.0` in production.
+LM Studio currently has "Serve on Local Network" enabled (`0.0.0.0:1234`) with **API keys required** (create keys in Developer → Server → API keys; unauthenticated requests get `401`). The `LMSTUDIO_API_KEY` is held only in `~/data/taskmaster/.env` (0600) on cuteboi and injected by the gateway (`server/upstream.js`). LM Studio's Windows Firewall inbound rule (`lm studio.exe`, Profiles `Private, Public`) is unchanged by scripts; keep router port forwarding closed to the internet.
+
+To switch back to strict loopback (`127.0.0.1`) use `"$LMS" server start --port 1234 --bind 127.0.0.1` (gateway on cuteboi would then need the loopback SSH reverse tunnel documented in `docs/NETWORKING.md`).
 
 ## OpenAI-compatible API contract
 
