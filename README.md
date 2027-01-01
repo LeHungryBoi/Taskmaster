@@ -9,6 +9,7 @@ You can use it as a **web chat app** (`web/`) served from the `cuteboi` Linux bo
 - Direct-IP networking & cuteboi Caddy remote access: [`docs/NETWORKING.md`](docs/NETWORKING.md)
 - Tool contract & `roll_dice` spec: [`docs/TOOLS.md`](docs/TOOLS.md)
 - Web app guide, deployment layout (`~/data/taskmaster`), token file & QR pairing: [`docs/WEB_APP.md`](docs/WEB_APP.md)
+- Complete Taskmaster + cuteboi environment / `~/data` documentation: [`SETUP.md`](SETUP.md)
 - Verify live tool calling: `python3 scripts/verify_dice_tools.py http://127.0.0.1:1234`
 
 ## Android Agent Template notes (inherited)

@@ -37,12 +37,12 @@ Windows OpenSSH client --(outbound TCP to eating-shits.dynv6.net:222)--> 127.0.0
 - Windows is the SSH **client** and initiates the connection outbound to `eating-shits.dynv6.net:222`.
 - `cuteboi` is the SSH **server**; it listens on its own `127.0.0.1:18080` and forwards that port through the existing connection to Windows `127.0.0.1:1234`. cuteboi never connects to or resolves the Windows PC, so the Windows LAN IP is irrelevant and may change.
 - The tunnel script uses the domain (`CuteboiHost = "eating-shits.dynv6.net"`, overridable via `-CuteboiHost`) instead of a hardcoded LAN IP such as `192.168.1.5`.
-- **Firewall prerequisite on cuteboi:** `/etc/nftables.conf` currently allows TCP 222 only from LAN (`192.168.1.0/24`), Tailscale, and ZeroTier. From Windows, `eating-shits.dynv6.net:222` therefore times out until cuteboi's public IPv6 input rules allow TCP 222, for example by adding `tcp dport 222 accept` to the `inet hostfw` input chain and reloading with `sudo nft -f /etc/nftables.conf`. Note that cuteboi's sshd offers password auth (`Permission denied (publickey,password)`); if 222 is exposed publicly, restrict it to key-only auth or accept CrowdSec's sshd ban rules as the mitigation.
+- **cuteboi firewall:** `/etc/nftables.conf` now allows public TCP 222 (`tcp dport 222 accept` under the public service rules, added 2027-01-02) for the reverse tunnel, in addition to LAN/Tailscale/ZeroTier. Windows SSH to `eating-shits.dynv6.net:222` is verified working. Note that cuteboi's sshd still offers password auth; restrict it to key-only auth when convenient, or rely on CrowdSec's sshd rules as mitigation.
 
 ### Verified facts
 
 - `cuteboi` has `ddns-go` maintaining `eating-shits.dynv6.net` with an AAAA record only; public HTTPS 443 works from Windows over IPv6. `cuteboi`'s LAN IPv4 is dynamic DHCP; do not hardcode it in Taskmaster scripts.
-- From Windows, TCP 222 to cuteboi's public IPv6 currently times out because `/etc/nftables.conf` does not expose TCP 222 publicly (only 80/443 + RustDesk ports + VPN ports). The SSH 222 listener itself is on `cuteboi` via `/etc/ssh/sshd_config.d/port.conf`.
+- From Windows, SSH to `eating-shits.dynv6.net:222` succeeds (public TCP 222 allowed in `/etc/nftables.conf` since 2027-01-02). The SSH 222 listener is configured on `cuteboi` via `/etc/ssh/sshd_config.d/port.conf`.
 - LM Studio on Windows is bound strictly to **`127.0.0.1:1234`** (`lms server start --port 1234 --bind 127.0.0.1`). It is not listening on LAN or public interfaces at all.
 - Reverse tunnel mapping `cuteboi` `127.0.0.1:18080` -> Windows `127.0.0.1:1234` is **verified end-to-end**: `GET /v1/models` and `POST /v1/chat/completions` both succeeded from `cuteboi` through the tunnel.
 - Caddy runs as Docker container `caddy` with `network_mode: host` and volumes `./Caddyfile:/etc/caddy/Caddyfile:ro`, `./data:/data`, and `/dev/shm/caddy:/var/log/caddy`. Therefore:

@@ -11,6 +11,7 @@
 | Token storage, deploy layout, phone QR pairing | `docs/WEB_APP.md` | `scripts/deploy-cuteboi.sh`, `scripts/pair.mjs`, `scripts/qr.mjs` |
 | Backend model, LM Studio setup, OpenAI API, tool-call message format | `docs/LLM_BACKEND.md` | LM Studio on Windows (`granite-tiny` on `127.0.0.1:1234`) |
 | Tool contract, `roll_dice` behavior, adding future tools, loop guards | `docs/TOOLS.md` | `web/tools.js` (implemented), native Kotlin tools (planned) |
+| Full environment / Linux box documentation | root `SETUP.md` | `~/data/taskmaster`, cuteboi `~/data` layout, CrowdSec, backups |
 | Verification scripts | `docs/WEB_APP.md` | `scripts/test_web_tools.mjs`, `scripts/e2e_web_chrome.mjs`, `scripts/dev_web_server.py`, `scripts/verify_dice_tools.py` |
 | Visual design language (Subtle Skeuomorphic UI) | `design.md` | `web/styles.css` |
 | Build speed / releases (for native Android work) | `docs/BUILD_PERFORMANCE.md`, `docs/RELEASE_WORKFLOW.md` | Android app module (not yet created) |
@@ -21,7 +22,7 @@ Taskmaster is an AI chatbot with code-implemented tool calling, starting with ro
 
 - **Active client (implemented and tested):** a lightweight static **web chat app** in `web/` served from `cuteboi` at `https://eating-shits.dynv6.net/taskmaster/` so the user can open it from outside (mobile cellular data) without installing an APK.
 - **Model backend (running):** IBM Granite 4.0 H Tiny, **abliterated** variant (`Huihui-granite-4.0-h-tiny-abliterated` i1-Q4_K_S), served by **LM Studio** on the Windows GPU box as model identifier `granite-tiny`, bound strictly to loopback `127.0.0.1:1234`.
-- **Transport:** an outbound-only SSH reverse tunnel from Windows to `eating-shits.dynv6.net:222` (`scripts/taskmaster-tunnel.ps1`, Scheduled Task `TaskmasterReverseTunnel`) exposes LM Studio on `cuteboi`'s loopback `127.0.0.1:18080`; Caddy on `cuteboi` serves the static web files and proxies `/taskmaster/v1/*` (with Bearer auth) to that loopback tunnel port. cuteboi does not resolve the Windows PC; Windows resolves cuteboi's domain, so neither side hardcodes a LAN IP (`docs/NETWORKING.md` notes the firewall prerequisite for public TCP 222).
+- **Transport:** an outbound-only SSH reverse tunnel from Windows to `eating-shits.dynv6.net:222` (`scripts/taskmaster-tunnel.ps1`, Scheduled Task `TaskmasterReverseTunnel`) exposes LM Studio on `cuteboi`'s loopback `127.0.0.1:18080`; Caddy on `cuteboi` serves the static web files and proxies `/taskmaster/v1/*` (with Bearer auth) to that loopback tunnel port. cuteboi does not resolve the Windows PC; Windows resolves cuteboi's domain, so neither side hardcodes a LAN IP; cuteboi allows public TCP 222 for the tunnel (opened 2027-01-02).
 - **Native Android app module:** not created yet. The web app proves and reuses the exact OpenAI + `roll_dice` tool-loop contract.
 - **Server layout on cuteboi:** project state lives in `~/data/taskmaster/` (`web/`, `token`, `pairing.svg`, `MAINTENANCE.md`, `scripts/`), per the host's `~/data/<project>/` + project-level `MAINTENANCE.md` convention; Caddy's existing `./data:/data` mount serves the copied files at `/data/taskmaster` (`docs/WEB_APP.md`).
 

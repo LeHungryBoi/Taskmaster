@@ -78,12 +78,19 @@ fi
 
 echo "2/6 Copying web files to $WEB_INSTALL_DIR and $CADDY_SERVE_DIR ..."
 WEB_ASSETS=(index.html styles.css app.js llm.js tools.js)
+WEB_SRC_REAL="$(cd "$WEB_SRC" && pwd -P)"
+WEB_INSTALL_REAL="$(cd "$WEB_INSTALL_DIR" && pwd -P)"
 for f in "${WEB_ASSETS[@]}"; do
   if [ ! -f "$WEB_SRC/$f" ]; then
     echo "Missing web asset: $WEB_SRC/$f" >&2
     exit 1
   fi
-  install -m 644 -o "$RUN_USER" -g "$RUN_GROUP" "$WEB_SRC/$f" "$WEB_INSTALL_DIR/$f"
+  if [ "$WEB_SRC_REAL" != "$WEB_INSTALL_REAL" ]; then
+    install -m 644 -o "$RUN_USER" -g "$RUN_GROUP" "$WEB_SRC/$f" "$WEB_INSTALL_DIR/$f"
+  else
+    chown "$RUN_USER:$RUN_GROUP" "$WEB_INSTALL_DIR/$f"
+    chmod 644 "$WEB_INSTALL_DIR/$f"
+  fi
 done
 install -d -m 755 "$CADDY_SERVE_DIR"
 for f in "${WEB_ASSETS[@]}"; do
@@ -191,8 +198,9 @@ sudo docker exec caddy caddy reload --config /etc/caddy/Caddyfile
 Windows 代码目录下的 \`scripts/taskmaster-tunnel.ps1\` 通过 SSH 主动连接
 \`eating-shits.dynv6.net:222\` 并建立 \`-R 127.0.0.1:18080:127.0.0.1:1234\`。
 cuteboi 不需要解析 Windows 的 IP；Windows 局域网 IP 变化不影响隧道。
-需保证 cuteboi 的 nftables 对公网放行 TCP 222（当前 \`/etc/nftables.conf\`
-只对 LAN/Tailscale/ZeroTier 放行 222，公网连接会超时）。
+cuteboi 的 \`/etc/nftables.conf\` 已在公网放行 TCP 222 供反向隧道使用；
+若之后收紧防火墙，必须保留该放行，否则隧道连接会超时。
+注意：cuteboi 的 sshd 目前仍允许密码登录，建议后续改为仅公钥认证。
 
 ## 安全注意
 

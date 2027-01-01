@@ -69,7 +69,7 @@ Cuteboi convention: project state lives under the user's home `~/data/<project>/
 ## Windows tunnel auto-start
 
 - Registered as current-user Scheduled Task `TaskmasterReverseTunnel` (`scripts/taskmaster-tunnel.ps1`).
-- The script connects to `eating-shits.dynv6.net:222` by default (override with `-CuteboiHost` if needed); cuteboi's firewall must allow public TCP 222 for this to connect (`docs/NETWORKING.md`).
+- The script connects to `eating-shits.dynv6.net:222` by default (override with `-CuteboiHost` if needed); cuteboi's nftables allows public TCP 222 since 2027-01-02 (`docs/NETWORKING.md`).
 - Reinstall / remove:
   ```powershell
   powershell -ExecutionPolicy Bypass -File scripts\taskmaster-tunnel.ps1 -InstallStartup
