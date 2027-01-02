@@ -7,6 +7,7 @@
 | Task area | Read first | Code / assets |
 |-----------|------------|---------------|
 | Pocket ID passkey login, token-verifying gateway, deployment & rollback | `docs/POCKET_ID.md`, `caddy/taskmaster.caddy` | `web/auth.js`, `server/`, `docker-compose.yml`, `Dockerfile`, `scripts/deploy-compose.sh`, `scripts/rollback-docker.sh`, `scripts/setup-pocket-id.mjs`, `scripts/pocketid-user-service.sh` (legacy PID mode / rollback), `scripts/deploy-cuteboi.sh` (legacy PID sync), `scripts/reload-caddy-import.sh`, `scripts/rollback-caddy-pocketid.sh` |
+| Multi-provider comparison branch (`feat/auth-alternatives`): ZITADEL + Logto + Pocket ID with separate entry points | `docs/AUTH_ALTERNATIVES.md`, `docs/ZITADEL.md`, `docs/LOGTO.md` | `server/zitadel.js`, `server/logto.js`, `server/providers.js`, `caddy/zitadel.caddy`, `caddy/logto.caddy`, `caddy/taskmaster-alts.caddy`, `scripts/setup-zitadel.mjs`, `scripts/setup-logto.mjs`, `scripts/*-user-service.sh`, `scripts/deploy-alts.sh` |
 | Web chat client (UI, dice cards, browser tool loop) | `docs/WEB_APP.md` | `web/` (`index.html`, `styles.css`, `app.js`, `login-flow.js`, `access-ui.js`, `auth.js`, `llm.js`, `tools.js`) |
 | Taskmaster spec / whiteboard | root `SPEC.md` | — |
 | LAN discovery (mDNS `8G.local` from cuteboi → Windows) | `docs/POCKET_ID.md`, `docs/NETWORKING.md` | `LMSTUDIO_BASE_URL=http://8G.local:1234/v1` on cuteboi |
@@ -22,6 +23,7 @@
 Taskmaster is an AI chatbot with code-implemented tool calling (starting with `roll_dice`).
 
 - **Active client:** lightweight static **web chat app** in `web/` (ES modules, zero build step, no external CDN scripts). It authenticates the user with **Pocket ID passkeys** via OIDC Authorization Code + PKCE (public client, no client secret) and executes `roll_dice` locally in the browser.
+- **Multi-provider alternative branch (`feat/auth-alternatives`):** adds ZITADEL (v4.23.2) and Logto (v1.47.0) alongside Pocket ID, with separate login cards, local registration buttons, and bookmarkable entry URLs (`?provider=` / `?login=`) on `taskmaster-alts.eating-shits.dynv6.net`. The gateway verifies tokens from all enabled issuers (`server/providers.js`), and each session remembers its provider for refresh/revoke. Both alternative IdPs and the comparison gateway (`18082`) run rootless as user `fatty` on cuteboi (PostgreSQL 17 instances on `15432`/`15433`), leaving production Docker services on `18081`/`14111` and branch `feat/pocket-id` untouched. Full topology, UX walkthroughs, licensing (Pocket ID BSD-2-Clause, Logto MPL-2.0, ZITADEL core AGPL-3.0-only + Login V2 MIT), and test evidence are in `docs/AUTH_ALTERNATIVES.md`.
 - **Token-verifying gateway:** `server/` is a zero-dependency Node (≥20) HTTP service that verifies Pocket ID access tokens against Pocket ID JWKS and injects `LMSTUDIO_API_KEY` server-side when proxying allowed `/v1/*` calls to LM Studio. It also serves the static `web/` files and `GET /api/auth-config`. Nothing secret is ever sent to browser JavaScript.
 - **Model backend (running):** `Huihui-granite-4.0-h-tiny-abliterated-i1` loaded in LM Studio on the Windows GPU box with identifier `granite-tiny`, bound to `0.0.0.0:1234` with LM Studio API-key enforcement enabled (`LMSTUDIO_API_KEY` required).
 - **cuteboi → Windows transport (active):** cuteboi resolves Windows via LAN **mDNS hostname `8G.local`** (`libnss-mdns` + `avahi-daemon` already present on cuteboi) and calls `http://8G.local:1234/v1` with `LMSTUDIO_API_KEY`. No hardcoded Windows LAN IP and no Tailscale. The old outbound SSH reverse tunnel (`127.0.0.1:18080`) is **not currently running** and `TaskmasterReverseTunnel` is not registered; `scripts/taskmaster-tunnel.ps1` remains as an optional fallback.
@@ -43,10 +45,16 @@ Taskmaster is an AI chatbot with code-implemented tool calling (starting with `r
 │   ├── tools.js                    # roll_dice schema & execution, SYSTEM_PROMPT (pure logic)
 │   └── package.json                # {"type":"module"} for Node tests
 ├── caddy/
-│   └── taskmaster.caddy            # Standalone Caddy sites (taskmaster.* + pocketid.* with LAN-only registration ACL)
-├── server/                         # Pocket ID token-verifying gateway (Node 20+ built-ins only, zero npm deps)
+│   ├── taskmaster.caddy            # Production Caddy sites (taskmaster.* + pocketid.* with LAN-only registration ACL)
+│   ├── taskmaster-alts.caddy       # feat/auth-alternatives only: comparison gateway site (taskmaster-alts.* -> 127.0.0.1:18082)
+│   ├── zitadel.caddy               # feat/auth-alternatives only: zitadel.* (API h2c on 14121, Login V2 on 14122, LAN ACL on console/admin)
+│   └── logto.caddy                 # feat/auth-alternatives only: logto.* (13101 open) + logto-admin.* (13102 LAN-only ACL)
+├── server/                         # Zero-dependency Node token-verifying gateway
 │   ├── index.js                    # Entry point (loads .env, starts HTTP listener)
-│   ├── config.js                   # .env parser, config validation, public auth-config payload (accessMode/allowRegistration)
+│   ├── config.js                   # .env parser, config validation, public auth-config payload (pocketid + zitadel + logto providers)
+│   ├── providers.js                # Multi-issuer token verifier: routes by JWT iss to matching provider's full verifier
+│   ├── zitadel.js                  # ZITADEL config, JWKS verifier (RS256 typ JWT claims), passkey registration_link minting
+│   ├── logto.js                    # Logto config, ES384 JWT JWKS / opaque introspection verifier, passkey-add register URL
 │   ├── access.js                   # Pure local-vs-public classification (Caddy X-Taskmaster-Access-Mode + loopback peer check)
 │   ├── local-register.js           # Mints short-lived Pocket ID OAT /lc/<token>?redirect=/signup/add-passkey via loopback admin API
 │   ├── app.js                      # HTTP routing: /healthz, /api/auth-config, POST /api/register-local, /v1/* proxy, statics

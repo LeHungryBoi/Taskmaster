@@ -12,18 +12,25 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 HOST="${ALTS_SSH_HOST:-cuteboi}"
 REMOTE_DIR="${ALTS_REMOTE_DIR:-/home/fatty/data/taskmaster-alts}"
+if [ -z "${SSH_BIN:-}" ]; then
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*) SSH_BIN="/c/Windows/System32/OpenSSH/ssh.exe" ;;
+    *) SSH_BIN="ssh" ;;
+  esac
+fi
+export MSYS_NO_PATHCONV=1
 
 echo "1/3 Preparing $HOST:$REMOTE_DIR ..."
-ssh "$HOST" "mkdir -p '$REMOTE_DIR/server' '$REMOTE_DIR/web' '$REMOTE_DIR/scripts' '$REMOTE_DIR/run' '$REMOTE_DIR/logs'"
+"$SSH_BIN" -o BatchMode=yes "$HOST" "mkdir -p '$REMOTE_DIR/server' '$REMOTE_DIR/web' '$REMOTE_DIR/scripts' '$REMOTE_DIR/run' '$REMOTE_DIR/logs'"
 
 echo "2/3 Uploading server/ and web/ ..."
-tar -C "$ROOT" --exclude='__pycache__' -cf - server web | ssh "$HOST" "tar -C '$REMOTE_DIR' -xf -"
+tar -C "$ROOT" --exclude='__pycache__' -cf - server web | "$SSH_BIN" -o BatchMode=yes "$HOST" "tar -C '$REMOTE_DIR' -xf -"
 for f in gateway-user-service.sh setup-zitadel.mjs setup-logto.mjs; do
   if [ -f "$ROOT/scripts/$f" ]; then
-    cat "$ROOT/scripts/$f" | ssh "$HOST" "cat > '$REMOTE_DIR/scripts/$f'"
+    cat "$ROOT/scripts/$f" | "$SSH_BIN" -o BatchMode=yes "$HOST" "cat > '$REMOTE_DIR/scripts/$f'"
   fi
 done
-ssh "$HOST" "chmod +x '$REMOTE_DIR/scripts/gateway-user-service.sh' && sed -i 's/\r$//' '$REMOTE_DIR/scripts/gateway-user-service.sh' '$REMOTE_DIR/scripts/setup-'*.mjs"
+"$SSH_BIN" -o BatchMode=yes "$HOST" "chmod +x '$REMOTE_DIR/scripts/gateway-user-service.sh' && sed -i 's/\r$//' '$REMOTE_DIR/scripts/gateway-user-service.sh' '$REMOTE_DIR/scripts/setup-'*.mjs"
 
 echo "3/3 Restarting user-space gateway on 127.0.0.1:18082 ..."
-ssh "$HOST" "TASKMASTER_ALTS_HOME='$REMOTE_DIR' bash '$REMOTE_DIR/scripts/gateway-user-service.sh' restart"
+"$SSH_BIN" -o BatchMode=yes "$HOST" "TASKMASTER_ALTS_HOME='$REMOTE_DIR' bash '$REMOTE_DIR/scripts/gateway-user-service.sh' restart"

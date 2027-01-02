@@ -3,6 +3,7 @@
 import { refreshAccessToken, isSessionUsable } from "./auth.js";
 import { updateAccessDom } from "./access-ui.js";
 import { createLoginFlow, DEFAULT_LOGIN_HINT } from "./login-flow.js";
+import { checkBackend, runChatTurn } from "./llm.js";
 
 const LS_CFG = "taskmaster.cfg.v1";
 const LS_HIST = "taskmaster.history.v1";

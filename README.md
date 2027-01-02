@@ -5,6 +5,7 @@ Taskmaster is an AI chatbot with code-implemented tool calling — starting with
 You can use it as a **web chat app** (`web/`) on the `cuteboi` Linux box with **Pocket ID passkey login** (OIDC Authorization Code + PKCE) and a small zero-dependency token-verifying gateway (`server/`) that reaches LM Studio on Windows directly over LAN mDNS (`http://8G.local:1234/v1`) with `LMSTUDIO_API_KEY` kept server-side — no Tailscale, no DDNS-Go on Windows, no manual token pairing.
 
 - **Pocket ID setup, testing, go-live & rollback (current setup):** [`docs/POCKET_ID.md`](docs/POCKET_ID.md)
+- **Alternative auth comparison (`feat/auth-alternatives` branch: ZITADEL + Logto + Pocket ID):** [`docs/AUTH_ALTERNATIVES.md`](docs/AUTH_ALTERNATIVES.md)
 - Architecture and navigation: [`ARCHITECTURE.md`](ARCHITECTURE.md)
 - LM Studio backend & verified model/tool setup: [`docs/LLM_BACKEND.md`](docs/LLM_BACKEND.md)
 - Direct-IP networking & cuteboi Caddy remote access: [`docs/NETWORKING.md`](docs/NETWORKING.md)
