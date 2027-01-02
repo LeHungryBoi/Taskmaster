@@ -1,0 +1,26 @@
+# Taskmaster multi-provider comparison entry (ZITADEL / Logto / Pocket ID).
+# Runs on the rootless user-space gateway at 127.0.0.1:18082, completely separate
+# from production taskmaster.eating-shits.dynv6.net (18081). Imported by the same
+# main Caddyfile glob: import /data/taskmaster-caddy/*.caddy
+
+taskmaster-alts.eating-shits.dynv6.net {
+  encode gzip
+
+  # Same local-vs-public ACL as taskmaster.caddy so only LAN/Tailscale/loopback clients
+  # get accessMode=local (and can use the local-only registration buttons).
+  @localClient remote_ip 127.0.0.0/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fe80::/10 fd7a:115c:a1e0::/48 2408:8248:602:de00::/64 2408:8248:607:9760::/64
+
+  handle @localClient {
+    reverse_proxy http://127.0.0.1:18082 {
+      flush_interval -1
+      header_up X-Taskmaster-Access-Mode local
+    }
+  }
+
+  handle {
+    reverse_proxy http://127.0.0.1:18082 {
+      flush_interval -1
+      header_up X-Taskmaster-Access-Mode public
+    }
+  }
+}

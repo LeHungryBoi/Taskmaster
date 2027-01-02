@@ -117,6 +117,7 @@ export async function exchangeCodeForTokens({
   code,
   redirectUri,
   codeVerifier,
+  extraParams = {},
   fetchImpl = fetch,
 }) {
   const data = await postTokenRequest(tokenEndpoint, {
@@ -125,6 +126,7 @@ export async function exchangeCodeForTokens({
     code,
     redirect_uri: redirectUri,
     code_verifier: codeVerifier,
+    ...extraParams,
   }, fetchImpl);
   return normalizeTokenResponse(data);
 }

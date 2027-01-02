@@ -1,5 +1,5 @@
-// Browser auth/login flow controller: auth-config fetch, OIDC PKCE redirect/callback,
-// local-only passkey registration in a new tab, and logout revocation. No top-level side effects.
+// Browser auth/login flow controller: multi-provider auth-config fetch, OIDC PKCE
+// redirect/callback, local-only registration in a new tab, and logout revocation.
 
 import {
   createPkcePair,
@@ -9,14 +9,15 @@ import {
   revokeToken,
   buildRedirectUri,
 } from "./auth.js";
-import { requestLocalRegistration } from "./access-ui.js";
+import { requestLocalRegistration, providerDescriptor } from "./access-ui.js";
 
 const SS_PKCE = "taskmaster.pkce.v1";
-export const DEFAULT_LOGIN_HINT = "本应用需要登录后才能查看和使用。通过 Pocket ID 验证身份（指纹、人脸、PIN 或硬件安全密钥），无需密码。";
+export const DEFAULT_LOGIN_HINT = "本应用需要登录后才能使用。请选择下方任一认证方式：ZITADEL、Logto 或 Pocket ID（Passkey 或密码验证，无需在网页输入令牌）。";
 
 export function createLoginFlow({ getSession, saveSession, updateAuthUi, setStatus, win = window, doc = document }) {
   let authConfig = null;
   let loginNotice = "";
+  const inFlightRegistrations = new Set();
 
   const hint = (text) => {
     const el = doc.getElementById("login-hint");
@@ -33,51 +34,68 @@ export function createLoginFlow({ getSession, saveSession, updateAuthUi, setStat
     return authConfig;
   }
 
-  async function startLogin() {
+  async function ensureConfig() {
+    if (authConfig) return authConfig;
+    return loadConfig();
+  }
+
+  async function startLogin(providerName = "pocketid") {
     loginNotice = "";
-    if (!authConfig) {
-      try { await loadConfig(); } catch (err) {
-        loginNotice = `无法加载登录配置：${err.message}`;
-        hint(loginNotice);
-        return;
-      }
+    try { await ensureConfig(); } catch (err) {
+      loginNotice = `无法加载登录配置：${err.message}`;
+      hint(loginNotice);
+      return;
+    }
+    const desc = providerDescriptor(authConfig, providerName);
+    if (!desc || !desc.authorizationEndpoint || !desc.clientId) {
+      loginNotice = `${providerName} 登录尚未在网关启用，请先完成服务端配置。`;
+      hint(loginNotice);
+      updateAuthUi?.();
+      return;
     }
     const redirectUri = buildRedirectUri(win.location);
     const { codeVerifier, codeChallenge } = await createPkcePair();
     const state = randomUrlSafe(32);
     try {
-      win.sessionStorage.setItem(SS_PKCE, JSON.stringify({ codeVerifier, state, redirectUri }));
+      win.sessionStorage.setItem(SS_PKCE, JSON.stringify({ codeVerifier, state, redirectUri, provider: providerName }));
     } catch {
       hint("当前浏览器禁用了会话存储，无法安全登录。");
       return;
     }
     win.location.assign(buildAuthorizeUrl({
-      authorizationEndpoint: authConfig.authorizationEndpoint,
-      clientId: authConfig.clientId,
+      authorizationEndpoint: desc.authorizationEndpoint,
+      clientId: desc.clientId,
       redirectUri,
-      scopes: authConfig.scopes,
+      scopes: desc.scopes,
       state,
       codeChallenge,
+      extraParams: desc.extraParams || {},
     }));
   }
 
-  let registrationInFlight = false;
-
-  async function startRegistration() {
-    if (authConfig?.accessMode !== "local") { // JS guard: never rely on button visibility alone
+  async function startRegistration(providerName = "pocketid") {
+    const local = authConfig?.accessMode === "local";
+    if (!local) {
       loginNotice = "当前为公网访问，Passkey 注册仅限本地网络使用。";
       return updateAuthUi();
     }
-    if (registrationInFlight) return;
-    registrationInFlight = true;
-    const btn = doc.getElementById("btn-register");
+    const desc = providerDescriptor(authConfig, providerName);
+    if (providerName !== "pocketid" && (!desc || desc.allowRegistration === false)) {
+      loginNotice = `${desc?.label || providerName} 的本地注册入口当前未启用。`;
+      hint(loginNotice);
+      return updateAuthUi();
+    }
+    if (inFlightRegistrations.has(providerName)) return;
+    inFlightRegistrations.add(providerName);
+    const btnId = providerName === "pocketid" ? "btn-register" : `btn-register-${providerName}`;
+    const btn = doc.getElementById(btnId);
     // Open synchronously inside the click user-activation window so popup blockers allow it.
     const tab = win.open("about:blank", "_blank");
     if (!tab) {
-      registrationInFlight = false;
+      inFlightRegistrations.delete(providerName);
       loginNotice = "浏览器拦截了新标签页，请允许弹出窗口后重试。";
       hint(loginNotice);
-      return;
+      return updateAuthUi();
     }
     try { tab.opener = null; } catch {}
     if (btn) btn.disabled = true;
@@ -85,6 +103,7 @@ export function createLoginFlow({ getSession, saveSession, updateAuthUi, setStat
     try {
       const registerUrl = await requestLocalRegistration({
         authConfig,
+        provider: providerName,
         pageHref: win.location.href,
         fetchImpl: (...args) => win.fetch(...args),
       });
@@ -94,7 +113,7 @@ export function createLoginFlow({ getSession, saveSession, updateAuthUi, setStat
       loginNotice = `Passkey 注册入口暂不可用：${err.message}`;
       hint(loginNotice);
     } finally {
-      registrationInFlight = false;
+      inFlightRegistrations.delete(providerName);
       if (btn) btn.disabled = false;
     }
   }
@@ -107,23 +126,33 @@ export function createLoginFlow({ getSession, saveSession, updateAuthUi, setStat
     win.history.replaceState({}, doc.title, win.location.pathname);
 
     if (params.get("error")) {
-      loginNotice = `Pocket ID 登录失败：${params.get("error_description") || params.get("error")}`;
+      const label = providerDescriptor(authConfig, pending?.provider)?.label || "Pocket ID";
+      loginNotice = `${label} 登录失败：${params.get("error_description") || params.get("error")}`;
       return false;
     }
     if (!pending || params.get("state") !== pending.state) {
       loginNotice = "登录状态校验失败（state 不匹配或已过期），请重新点击登录。";
       return false;
     }
+    const providerName = pending.provider || "pocketid";
     try {
-      if (!authConfig) await loadConfig();
+      await ensureConfig();
+      const desc = providerDescriptor(authConfig, providerName);
       const next = await exchangeCodeForTokens({
-        tokenEndpoint: authConfig.tokenEndpoint,
-        clientId: authConfig.clientId,
+        tokenEndpoint: pending.tokenEndpoint || desc.tokenEndpoint,
+        clientId: pending.clientId || desc.clientId,
         code: params.get("code"),
         redirectUri: pending.redirectUri,
         codeVerifier: pending.codeVerifier,
+        extraParams: desc.extraParams || {},
       });
-      saveSession(next);
+      saveSession({
+        ...next,
+        provider: providerName,
+        tokenEndpoint: desc.tokenEndpoint,
+        clientId: desc.clientId,
+        revocationEndpoint: desc.revocationEndpoint || "",
+      });
       try { win.sessionStorage.removeItem(SS_PKCE); } catch {}
       return true;
     } catch (err) {
@@ -135,9 +164,10 @@ export function createLoginFlow({ getSession, saveSession, updateAuthUi, setStat
   async function logout() {
     const current = getSession();
     if (current && authConfig) {
+      const desc = providerDescriptor(authConfig, current.provider || "pocketid");
       await revokeToken({
-        revocationEndpoint: authConfig.revocationEndpoint,
-        clientId: authConfig.clientId,
+        revocationEndpoint: current.revocationEndpoint || desc?.revocationEndpoint,
+        clientId: current.clientId || desc?.clientId,
         token: current.refreshToken || current.accessToken,
       });
     }

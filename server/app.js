@@ -5,8 +5,21 @@ import { publicAuthConfig } from "./config.js";
 import { classifyAccessMode } from "./access.js";
 import { mintLocalRegisterUrl } from "./local-register.js";
 import { createTokenVerifier, TokenVerifyError } from "./jwt-verifier.js";
+import { createMultiTokenVerifier } from "./providers.js";
 import { forwardToLmStudio } from "./upstream.js";
 import { serveStaticFile } from "./static-files.js";
+
+async function readJsonBody(req, limitBytes = 16384) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limitBytes) return {};
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { return {}; }
+}
 
 function sendJson(res, status, obj) {
   const body = JSON.stringify(obj);
@@ -35,13 +48,18 @@ function extractBearer(req) {
 }
 
 export function createGatewayServer({ config, verifier, fetchImpl = fetch }) {
+  const pocketIdVerifier = createTokenVerifier({
+    issuer: config.issuer,
+    clientId: config.clientId,
+    jwksUrl: config.jwksUrl,
+    fetchImpl,
+  });
   const tokenVerifier =
     verifier ||
-    createTokenVerifier({
-      issuer: config.issuer,
-      clientId: config.clientId,
-      jwksUrl: config.jwksUrl,
-      fetchImpl,
+    createMultiTokenVerifier({
+      pocketIdVerifier,
+      providers: config.authProviders || {},
+      pocketIssuer: config.issuer,
     });
 
   return http.createServer(async (req, res) => {
@@ -78,12 +96,38 @@ export function createGatewayServer({ config, verifier, fetchImpl = fetch }) {
           sendJson(res, 404, { error: "not_found" });
           return;
         }
-        if (!config.pocketIdApiKey) {
+        const bodyProvider = String(req.headers["content-type"] || "").includes("application/json")
+          ? (await readJsonBody(req)).provider
+          : undefined;
+        const providerName = String(url.searchParams.get("provider") || bodyProvider || "pocketid").trim();
+        if (providerName === "pocketid") {
+          if (!config.pocketIdApiKey) {
+            sendJson(res, 503, { error: "registration_unavailable" });
+            return;
+          }
+          try {
+            const registerUrl = await mintLocalRegisterUrl({ config, fetchImpl });
+            sendJson(res, 200, { registerUrl });
+          } catch {
+            sendJson(res, 502, { error: "registration_failed" });
+          }
+          return;
+        }
+        const provider = (config.authProviders || {})[providerName];
+        if (!provider || typeof provider.mintLocalRegisterUrl !== "function") {
+          sendJson(res, 404, { error: "provider_not_found" });
+          return;
+        }
+        if (provider.allowRegistration === false) {
           sendJson(res, 503, { error: "registration_unavailable" });
           return;
         }
         try {
-          const registerUrl = await mintLocalRegisterUrl({ config, fetchImpl });
+          const registerUrl = await provider.mintLocalRegisterUrl({ fetchImpl });
+          if (new URL(registerUrl).origin !== new URL(provider.issuer).origin) {
+            sendJson(res, 502, { error: "registration_origin_mismatch" });
+            return;
+          }
           sendJson(res, 200, { registerUrl });
         } catch {
           sendJson(res, 502, { error: "registration_failed" });

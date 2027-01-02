@@ -26,14 +26,59 @@
           <p class="subtitle">Granite 4.0 H Tiny · 本地 AI 骰子助手</p>
         </div>
       </div>
-      <h2 class="login-heading">使用 Passkey 安全登录</h2>
+      <h2 class="login-heading">选择登录方式（三个独立入口可对比体验）</h2>
       <span id="login-access-badge" class="access-badge" hidden></span>
-      <p id="login-hint" class="hint login-hint">本应用需要登录后才能查看和使用。通过 Pocket ID 验证身份（指纹、人脸、PIN 或硬件安全密钥），无需密码。</p>
-      <button id="btn-login" class="send-btn login-submit" type="button">使用 Pocket ID 登录</button>
-      <div id="register-group" class="register-group" hidden>
-        <button id="btn-register" class="register-btn" type="button">注册 Passkey（仅本地 Local）</button>
-        <p id="register-hint" class="hint">仅限本地网络：在新标签页打开 Pocket ID 绑定 Passkey（指纹/人脸/安全密钥），完成后回到本页登录。</p>
-      </div>
+      <p id="login-hint" class="hint login-hint">本应用需要登录后才能查看和使用。请选择下方任一认证方式登录。</p>
+
+      <section id="provider-block-zitadel" class="provider-block" data-provider="zitadel" aria-label="ZITADEL 登录入口">
+        <div class="provider-head">
+          <strong class="provider-title">ZITADEL</strong>
+          <span class="provider-tag">平台型 IdP · 新方案 A</span>
+        </div>
+        <p class="provider-desc">企业级身份平台：Passkey、密码/多因素认证与账户管理，登录页由独立域名 <code>zitadel.eating-shits.dynv6.net</code> 提供。</p>
+        <button id="btn-login-zitadel" class="send-btn login-submit" type="button">使用 ZITADEL 登录</button>
+        <div id="register-group-zitadel" class="register-group" hidden>
+          <button id="btn-register-zitadel" class="register-btn" type="button">注册 / 绑定 ZITADEL Passkey（仅本地）</button>
+          <p id="hint-register-zitadel" class="hint">仅限本地网络：在新标签页打开 ZITADEL 注册或绑定入口。</p>
+        </div>
+        <div class="provider-links">
+          <a class="provider-link entry-link" data-entry-provider="zitadel" href="?provider=zitadel">独立入口链接</a>
+          <a id="link-signup-zitadel" class="provider-link" href="https://zitadel.eating-shits.dynv6.net/ui/v2/login/" target="_blank" rel="noopener noreferrer">打开 ZITADEL 登录页 ↗</a>
+        </div>
+      </section>
+
+      <section id="provider-block-logto" class="provider-block" data-provider="logto" aria-label="Logto 登录入口">
+        <div class="provider-head">
+          <strong class="provider-title">Logto</strong>
+          <span class="provider-tag">自助注册 · 新方案 B</span>
+        </div>
+        <p class="provider-desc">面向开发者的自助账号体系：内置自助注册与账户管理，登录/注册由独立域名 <code>logto.eating-shits.dynv6.net</code> 提供。</p>
+        <button id="btn-login-logto" class="send-btn login-submit" type="button">使用 Logto 登录</button>
+        <div id="register-group-logto" class="register-group" hidden>
+          <button id="btn-register-logto" class="register-btn" type="button">自助注册 Logto 账号（仅本地）</button>
+          <p id="hint-register-logto" class="hint">仅限本地网络：在新标签页打开 Logto 自助注册页。</p>
+        </div>
+        <div class="provider-links">
+          <a class="provider-link entry-link" data-entry-provider="logto" href="?provider=logto">独立入口链接</a>
+          <a id="link-signup-logto" class="provider-link" href="https://logto.eating-shits.dynv6.net" target="_blank" rel="noopener noreferrer">打开 Logto 入口 ↗</a>
+        </div>
+      </section>
+
+      <section id="provider-block-pocketid" class="provider-block" data-provider="pocketid" aria-label="Pocket ID 登录入口">
+        <div class="provider-head">
+          <strong class="provider-title">Pocket ID</strong>
+          <span class="provider-tag">原方案 · 对照参考</span>
+        </div>
+        <p class="provider-desc">轻量纯 Passkey（指纹、人脸、PIN 或硬件安全密钥），无需密码，域名 <code>pocketid.eating-shits.dynv6.net</code>。</p>
+        <button id="btn-login" class="send-btn login-submit" type="button">使用 Pocket ID 登录</button>
+        <div id="register-group" class="register-group" hidden>
+          <button id="btn-register" class="register-btn" type="button">注册 Passkey（仅本地 Local）</button>
+          <p id="register-hint" class="hint">仅限本地网络：在新标签页打开 Pocket ID 绑定 Passkey（指纹/人脸/安全密钥），完成后回到本页登录。</p>
+        </div>
+        <div class="provider-links">
+          <a class="provider-link entry-link" data-entry-provider="pocketid" href="?provider=pocketid">独立入口链接</a>
+        </div>
+      </section>
     </section>
   </main>
 
@@ -89,7 +134,7 @@
     <form method="dialog" class="settings-form">
       <h2>连接设置</h2>
       <p id="cfg-user" class="hint"></p>
-      <p class="hint">登录由 Pocket ID（passkey）负责，页面自动携带 access token，不再手动保存静态令牌。默认 API 地址为当前网页同源的 <code>./v1</code>（由网关校验 token 后转发到家里的 LM Studio）。</p>
+      <p class="hint">登录由你选择的认证提供方（ZITADEL / Logto / Pocket ID）负责，页面自动携带对应 access token。默认 API 地址为当前网页同源的 <code>./v1</code>（由网关校验 token 后转发到家里的 LM Studio）。</p>
       <label>
         API 基础地址（留空用默认相对路径）
         <input id="cfg-base" type="url" placeholder="默认：同源 ./v1" />

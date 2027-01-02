@@ -31,34 +31,76 @@ export function applyAccessView({ authConfig, loginBadge, appBadge, registerGrou
 }
 
 export function updateAccessDom(doc, authConfig) {
-  return applyAccessView({
+  const vm = applyAccessView({
     authConfig,
     loginBadge: doc.getElementById("login-access-badge"),
     appBadge: doc.getElementById("app-access-badge"),
     registerGroup: doc.getElementById("register-group"),
     registerBtn: doc.getElementById("btn-register"),
   });
+  const local = vm.mode === "local";
+  for (const name of ["zitadel", "logto"]) {
+    const p = authConfig?.providers?.[name];
+    const show = Boolean(local && p && p.allowRegistration !== false);
+    const group = doc.getElementById(`register-group-${name}`);
+    const btn = doc.getElementById(`btn-register-${name}`);
+    if (group) group.hidden = !show;
+    if (btn) {
+      btn.hidden = !show;
+      btn.setAttribute("aria-hidden", show ? "false" : "true");
+      if (p?.registrationLabel) btn.textContent = p.registrationLabel;
+    }
+    const hintEl = doc.getElementById(`hint-register-${name}`);
+    if (hintEl && p?.registrationHint) hintEl.textContent = p.registrationHint;
+  }
+  return vm;
 }
 
 export function localRegisterEndpoint(pageHref) {
   return new URL("./api/register-local", pageHref).toString();
 }
 
-export async function requestLocalRegistration({ authConfig, pageHref, fetchImpl = fetch }) {
+export function providerDescriptor(authConfig, providerName = "pocketid") {
+  if (!authConfig) return null;
+  if (providerName === "pocketid") {
+    return {
+      name: "pocketid",
+      label: "Pocket ID",
+      issuer: authConfig.issuer,
+      clientId: authConfig.clientId,
+      authorizationEndpoint: authConfig.authorizationEndpoint,
+      tokenEndpoint: authConfig.tokenEndpoint,
+      endSessionEndpoint: authConfig.endSessionEndpoint,
+      revocationEndpoint: authConfig.revocationEndpoint,
+      scopes: authConfig.scopes,
+      extraParams: {},
+      ...(authConfig.providers?.pocketid || {}),
+    };
+  }
+  return authConfig.providers?.[providerName] || null;
+}
+
+export async function requestLocalRegistration({ authConfig, provider = "pocketid", pageHref, fetchImpl = fetch }) {
   if (!authConfig || authConfig.accessMode !== "local") {
     throw new Error("当前不是本地访问，公网客户端不能注册 Passkey。");
   }
-  const res = await fetchImpl(localRegisterEndpoint(pageHref), {
+  const opts = {
     method: "POST",
     cache: "no-store",
     headers: { Accept: "application/json" },
-  });
+  };
+  if (provider !== "pocketid") {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify({ provider });
+  }
+  const res = await fetchImpl(localRegisterEndpoint(pageHref), opts);
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.registerUrl) {
     throw new Error(`注册服务返回 HTTP ${res.status}，请稍后重试。`);
   }
   const target = new URL(data.registerUrl);
-  if (target.origin !== new URL(authConfig.issuer).origin) {
+  const expectedIssuer = provider === "pocketid" ? authConfig.issuer : authConfig.providers?.[provider]?.issuer;
+  if (!expectedIssuer || target.origin !== new URL(expectedIssuer).origin) {
     throw new Error("注册跳转地址校验失败。");
   }
   return target.toString();

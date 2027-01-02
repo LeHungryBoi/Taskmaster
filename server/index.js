@@ -9,8 +9,9 @@ const server = createGatewayServer({ config });
 
 server.listen(config.port, config.host, () => {
   const base = config.basePath || "";
+  const enabled = ["pocketid", ...Object.keys(config.authProviders || {})];
   console.log(`[taskmaster-gateway] listening on http://${config.host}:${config.port}${base || ""}`);
-  console.log(`[taskmaster-gateway] Pocket ID issuer=${config.issuer} clientId=${config.clientId}`);
+  console.log(`[taskmaster-gateway] auth providers enabled: ${enabled.join(", ")} (Pocket ID issuer=${config.issuer})`);
   console.log(`[taskmaster-gateway] LM Studio upstream=${config.lmStudioBaseUrl} (API key loaded from environment/.env)`);
 });
 

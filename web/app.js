@@ -199,8 +199,9 @@ function updateAuthUi() {
     const hint = $("login-hint");
     if (hint) hint.textContent = flow.getNotice() || DEFAULT_LOGIN_HINT;
   }
+  const providerLabel = providerLabelFor(session?.provider);
   const savedLabel = $("cfg-user");
-  if (savedLabel) savedLabel.textContent = loggedIn ? `已登录：${session.user?.name || ""}（Pocket ID）` : "未登录（Pocket ID）";
+  if (savedLabel) savedLabel.textContent = loggedIn ? `已登录：${session.user?.name || ""}（${providerLabel}）` : `未登录（可用 ${providerLabelList()}）`;
   updateAccessDom(document, flow.getConfig());
 }
 
@@ -209,18 +210,34 @@ function setStatus(text, cls) {
   statusPill.className = `status-pill${cls ? " " + cls : ""}`;
 }
 
+function providerLabelFor(key = "pocketid") {
+  const cfgObj = flow.getConfig();
+  return cfgObj?.providers?.[key]?.label || (key === "logto" ? "Logto" : key === "zitadel" ? "ZITADEL" : "Pocket ID");
+}
+
+function providerLabelList() {
+  const cfgObj = flow.getConfig();
+  const keys = cfgObj?.providers ? Object.keys(cfgObj.providers) : ["pocketid"];
+  return keys.map((k) => providerLabelFor(k)).join(" / ");
+}
+
 async function getAccessToken({ forceRefresh = false } = {}) {
   const authConfig = flow.getConfig();
   if (!session || !authConfig) return "";
   if (!forceRefresh && isSessionUsable(session)) return session.accessToken;
   if (!session.refreshToken) return "";
   if (!refreshPromise) {
+    const pKey = session.provider || "pocketid";
+    const desc = authConfig.providers?.[pKey];
+    const tokenEndpoint = session.tokenEndpoint || desc?.tokenEndpoint || authConfig.tokenEndpoint;
+    const clientId = session.clientId || desc?.clientId || authConfig.clientId;
+    const keep = { provider: pKey, tokenEndpoint, clientId, revocationEndpoint: session.revocationEndpoint || desc?.revocationEndpoint || "" };
     refreshPromise = refreshAccessToken({
-      tokenEndpoint: authConfig.tokenEndpoint,
-      clientId: authConfig.clientId,
+      tokenEndpoint,
+      clientId,
       refreshToken: session.refreshToken,
     })
-      .then((next) => { saveSession(next); return next.accessToken; })
+      .then((next) => { saveSession({ ...next, ...keep }); return next.accessToken; })
       .catch(() => { saveSession(null); return ""; })
       .finally(() => { refreshPromise = null; });
   }
@@ -354,15 +371,41 @@ $("btn-clear").addEventListener("click", () => {
   }
 });
 
-$("btn-login").addEventListener("click", () => flow.startLogin());
-$("btn-register").addEventListener("click", () => flow.startRegistration());
+const LOGIN_PROVIDERS = ["zitadel", "logto", "pocketid"];
+$("btn-login")?.addEventListener("click", () => flow.startLogin("pocketid"));
+$("btn-register")?.addEventListener("click", () => flow.startRegistration("pocketid"));
+$("btn-login-zitadel")?.addEventListener("click", () => flow.startLogin("zitadel"));
+$("btn-login-logto")?.addEventListener("click", () => flow.startLogin("logto"));
+$("btn-register-zitadel")?.addEventListener("click", () => flow.startRegistration("zitadel"));
+$("btn-register-logto")?.addEventListener("click", () => flow.startRegistration("logto"));
 $("btn-logout").addEventListener("click", () => flow.logout());
+
+function selectedProviderFromUrl() {
+  const params = new URLSearchParams(window.location.search || "");
+  const raw = params.get("login") || params.get("provider") || "";
+  return LOGIN_PROVIDERS.includes(raw) ? raw : "";
+}
+
+function applyProviderSelectionFromUrl({ autoStart = false } = {}) {
+  const selected = selectedProviderFromUrl();
+  if (!selected) return false;
+  for (const key of LOGIN_PROVIDERS) {
+    const block = document.getElementById(`provider-block-${key}`);
+    if (block) block.classList?.toggle("selected", key === selected);
+  }
+  const params = new URLSearchParams(window.location.search || "");
+  if (autoStart && params.get("login") && !session) {
+    flow.startLogin(selected);
+    return true;
+  }
+  return false;
+}
 
 const dialog = $("settings-dialog");
 $("btn-settings").addEventListener("click", () => {
   $("cfg-base").value = cfg.baseUrl;
   $("cfg-model").value = cfg.model;
-  $("cfg-user").textContent = session ? `已登录：${session.user?.name || ""}（Pocket ID）` : "未登录（Pocket ID）";
+  $("cfg-user").textContent = session ? `已登录：${session.user?.name || ""}（${providerLabelFor(session.provider)}）` : `未登录（可用 ${providerLabelList()}）`;
   $("test-result").textContent = "";
   dialog.showModal();
 });
@@ -390,14 +433,26 @@ $("btn-save-settings").addEventListener("click", (e) => {
   refreshStatus();
 });
 
+function syncSignupLinks() {
+  const cfgObj = flow.getConfig();
+  for (const name of LOGIN_PROVIDERS) {
+    const url = cfgObj?.providers?.[name]?.signupUrl;
+    const el = document.getElementById(`link-signup-${name}`);
+    if (el && url) el.setAttribute("href", url);
+  }
+}
+
 async function init() {
   updateAuthUi();
   try {
     await flow.loadConfig();
+    syncSignupLinks();
   } catch (err) {
     flow.setNotice(`认证服务未配置或网关未运行：${err.message}`);
   }
+  applyProviderSelectionFromUrl({ autoStart: false });
   const exchanged = await flow.handleCallback();
+  if (!exchanged) applyProviderSelectionFromUrl({ autoStart: true });
   if (!exchanged && session && !isSessionUsable(session)) {
     const token = await getAccessToken({ forceRefresh: true });
     if (!token) saveSession(null);
