@@ -1,5 +1,7 @@
 # Taskmaster zero-dependency Node gateway image (server/ + web/ only; never bake secrets into layers).
-FROM node:22-slim
+# Official ECR Public mirror of Docker Official Images `library/node`: cuteboi's containerd
+# snapshotter fails Docker Hub metadata lookups through its socks5 daemon proxy, while ECR Public is direct.
+FROM public.ecr.aws/docker/library/node:22-slim
 
 ENV NODE_ENV=production
 

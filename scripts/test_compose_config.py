@@ -107,7 +107,7 @@ def main():
 
     # Dockerfile
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
-    check(re.search(r"(?m)^FROM node:(22|24)-slim\b", dockerfile) is not None, "Dockerfile: base image must be maintained Node LTS slim (22 or 24)")
+    check(re.search(r"(?m)^FROM (?:public\.ecr\.aws/docker/library/)?node:(22|24)-slim\b", dockerfile) is not None, "Dockerfile: base image must be maintained Node LTS slim (22 or 24)")
     check(re.search(r"(?m)^COPY\s+server/\s+\./server/", dockerfile) is not None, "Dockerfile: must COPY server/ explicitly")
     check(re.search(r"(?m)^COPY\s+web/\s+\./web/", dockerfile) is not None, "Dockerfile: must COPY web/ explicitly")
     check(not re.search(r"(?m)^\s*(COPY|ADD)\s+\.\s", dockerfile), "Dockerfile: must never `COPY . .`")
