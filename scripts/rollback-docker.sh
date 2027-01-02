@@ -25,7 +25,15 @@ if [ -f "$PROJECT_DIR/docker-compose.yml" ]; then
 fi
 
 echo "Starting legacy user-space Pocket ID + gateway processes ..."
-bash "$PROJECT_DIR/scripts/pocketid-user-service.sh" start all
+# If rollback is run under sudo, drop privileges back to the project owner so legacy
+# processes and SQLite WAL files never become root-owned.
+if [ "$(id -u)" -eq 0 ] && command -v runuser >/dev/null 2>&1; then
+  OWNER_USER="$(stat -c '%U' "$PROJECT_DIR")"
+  runuser -u "$OWNER_USER" -- env TASKMASTER_HOME="$PROJECT_DIR" \
+    bash "$PROJECT_DIR/scripts/pocketid-user-service.sh" start all
+else
+  bash "$PROJECT_DIR/scripts/pocketid-user-service.sh" start all
+fi
 
 for _ in $(seq 1 30); do
   if curl -fsS -m 2 http://127.0.0.1:14111/healthz >/dev/null 2>&1 \

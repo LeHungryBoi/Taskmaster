@@ -50,6 +50,9 @@ fi
 cp -a "$PROJECT_DIR/pocket-id/pocket-id.env" "$BACKUP_DIR/pocket-id.env"
 cp -a "$PROJECT_DIR/.env" "$BACKUP_DIR/.env"
 chmod 600 "$BACKUP_DIR/pocket-id.env" "$BACKUP_DIR/.env"
+if [ "$(id -u)" -eq 0 ]; then
+  chown -R 1000:1000 "$BACKUP_DIR"
+fi
 echo "Backup written to $BACKUP_DIR"
 
 port_in_use() {
