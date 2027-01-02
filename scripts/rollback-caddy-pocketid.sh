@@ -8,7 +8,7 @@
 # Options:
 #   --remove-import-line     Also remove the single `import /data/taskmaster-caddy/*.caddy` line from Caddyfile
 #                            (requires root/sudo for Caddyfile write, or run under sudo).
-#   --stop-services          Also stop user-space Pocket ID + gateway processes in ~/data/taskmaster.
+#   --stop-services          Also stop Compose containers (if any) and user-space Pocket ID + gateway processes.
 
 set -euo pipefail
 
@@ -49,5 +49,10 @@ fi
 bash "$SCRIPT_DIR/reload-caddy-import.sh"
 
 if [ "$STOP_SERVICES" = "1" ]; then
+  if [ -f "$PROJECT_DIR/docker-compose.yml" ] && command -v docker >/dev/null 2>&1; then
+    docker compose -f "$PROJECT_DIR/docker-compose.yml" down 2>/dev/null \
+      || sudo docker compose -f "$PROJECT_DIR/docker-compose.yml" down 2>/dev/null \
+      || true
+  fi
   bash "$PROJECT_DIR/scripts/pocketid-user-service.sh" stop all || true
 fi

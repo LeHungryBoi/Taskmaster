@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# Unprivileged code sync + user-space service restart on cuteboi (NO root, never edits Caddyfile or docker).
+# LEGACY user-space PID-mode code sync + service restart on cuteboi (no root, never edits Caddyfile).
+# Primary deployment is now Docker Compose: scripts/deploy-compose.sh (see docs/POCKET_ID.md).
+# This script still syncs code (including Compose files) and Caddy import config, but refuses
+# to restart host-PID services if Compose containers for this project are already running
+# (prevents port conflicts or two Pocket ID processes opening the same SQLite DB).
 #
 # Usage:
 #   bash deploy-cuteboi.sh [--user]
@@ -38,9 +42,14 @@ if [ -f "$SRC_ROOT/caddy/taskmaster.caddy" ] && [ "$(cd "$SRC_ROOT/caddy" && pwd
   cp -a "$SRC_ROOT/caddy/taskmaster.caddy" "$PROJECT_DIR/caddy/taskmaster.caddy"
 fi
 mkdir -p "$PROJECT_DIR/scripts"
-for f in deploy-cuteboi.sh pocketid-user-service.sh setup-pocket-id.mjs rollback-caddy-pocketid.sh reload-caddy-import.sh; do
+for f in deploy-cuteboi.sh deploy-compose.sh rollback-docker.sh pocketid-user-service.sh setup-pocket-id.mjs rollback-caddy-pocketid.sh reload-caddy-import.sh; do
   if [ -f "$SCRIPT_DIR/$f" ] && [ "$(cd "$SCRIPT_DIR" && pwd -P)" != "$PROJECT_DIR/scripts" ]; then
     cp -a "$SCRIPT_DIR/$f" "$PROJECT_DIR/scripts/$f"
+  fi
+done
+for f in docker-compose.yml Dockerfile .dockerignore; do
+  if [ -f "$SRC_ROOT/$f" ] && [ "$(cd "$SRC_ROOT" && pwd -P)" != "$PROJECT_DIR" ]; then
+    cp -a "$SRC_ROOT/$f" "$PROJECT_DIR/$f"
   fi
 done
 chmod +x "$PROJECT_DIR/scripts/"*.sh
@@ -53,7 +62,14 @@ else
   echo "Note: $CADDY_IMPORT_DIR does not exist or is not yet writable by $RUN_USER; skipped Caddy import dir sync."
 fi
 
-echo "2/3 Restarting user-space Pocket ID + gateway ..."
+if docker compose -f "$PROJECT_DIR/docker-compose.yml" ps --status running -q 2>/dev/null | grep -q . \
+   || sudo -n docker compose -f "$PROJECT_DIR/docker-compose.yml" ps --status running -q 2>/dev/null | grep -q .; then
+  echo "2/3 Compose containers are running for this project: skipping legacy PID restart."
+  echo "Rebuild and restart Compose mode with: bash $PROJECT_DIR/scripts/deploy-compose.sh"
+  exit 0
+fi
+
+echo "2/3 Restarting legacy user-space Pocket ID + gateway ..."
 bash "$PROJECT_DIR/scripts/pocketid-user-service.sh" restart all
 for i in $(seq 1 25); do
   if curl -fsS -m 2 http://127.0.0.1:18081/healthz -o /dev/null 2>/dev/null; then

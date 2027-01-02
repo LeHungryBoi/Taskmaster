@@ -18,9 +18,11 @@ Full Pocket ID setup, provisioning, and Caddy cutover/rollback steps: [`docs/POC
 | `web/access-ui.js` | Pure Local/Public badge view-model (`本地访问 · Local` / `公网访问 · Public`) and local registration request helper (origin-checked `registerUrl`) |
 | `server/` | Node 20 zero-dependency gateway: verifies Pocket ID access tokens via JWKS, injects `LMSTUDIO_API_KEY` server-side on allowed `/v1/*` calls, serves `web/`, `/api/auth-config` (with `accessMode`/`allowRegistration`), and local-only `POST /api/register-local` |
 | `scripts/setup-pocket-id.mjs` | Idempotent REST API provisioning of group/user/public PKCE client + `allowUserSignups=disabled` + one-time login link + `.env` update |
-| `scripts/pocketid-user-service.sh` | Non-root process manager inside `~/data/taskmaster` (no systemd, no Docker) |
+| `docker-compose.yml`, `Dockerfile`, `.dockerignore` | Two-service Compose deployment (`pocket-id` + `taskmaster-gateway`, `network_mode: host`, `restart: unless-stopped`, uid `1000:1000`, ro-mounted `.env` and `pocket-id.env`); `libnss-mdns` in gateway image for `8G.local` |
+| `scripts/deploy-compose.sh` / `scripts/rollback-docker.sh` | Compose migration (pull/build first, stop legacy, clean DB backup, port check, `up -d` + health verify) and rollback to host-PID mode |
+| `scripts/pocketid-user-service.sh` | Legacy/rollback non-root PID process manager inside `~/data/taskmaster` (never run alongside Compose containers) |
 | `caddy/taskmaster.caddy` | Standalone Caddy sites (`taskmaster.*` → gateway, `pocketid.*` → Pocket ID with LAN-only registration ACL), imported via one top-level line in main Caddyfile |
-| `scripts/deploy-cuteboi.sh` | Pure non-root user-space code sync + service restart (refuses root; never touches Caddyfile or docker); syncs `taskmaster.caddy` if import dir is writable |
+| `scripts/deploy-cuteboi.sh` | Legacy user-space PID code sync + restart (also syncs Compose files and skips PID restart if Compose containers are running); syncs `taskmaster.caddy` if import dir is writable |
 | `scripts/reload-caddy-import.sh` | Non-root Caddy reload via loopback admin API `/adapt` + `/load` (backs up previous running JSON config to `backups/`) |
 | `scripts/rollback-caddy-pocketid.sh` | Non-root rollback: moves `taskmaster.caddy` out of `*.caddy` glob and reloads via admin API (`--remove-import-line` for root Caddyfile cleanup) |
 
@@ -66,11 +68,18 @@ UI logic and pure OIDC/LLM/tool logic stay in separate modules per `AGENTS.md`.
 
 ## Deployment to cuteboi
 
-- **User-only code sync (no root, never touches Caddyfile or docker):**
+- **Docker Compose (primary topology; live migration pending Docker group access for `fatty`):**
+  From Windows, sync changed files (`web/`, `server/`, `scripts/`, `docker-compose.yml`, `Dockerfile`, `.dockerignore`, `caddy/taskmaster.caddy`) over SSH port 222 into `~/data/taskmaster/` (never overwrite remote `.env` or `pocket-id/`). Then on cuteboi:
+  ```bash
+  cd ~/data/taskmaster && bash scripts/deploy-compose.sh
+  ```
+  `deploy-compose.sh` pulls/builds images **before** stopping legacy host processes, backs up `pocket-id/db`, `uploads/`, `pocket-id.env` and `.env` to `backups/<timestamp>-pre-docker/`, verifies ports `14111`/`18081` are free, starts both containers (`network_mode: host`, `restart: unless-stopped`) and verifies loopback health + `/api/auth-config`. Requires `fatty` in `docker` group (fresh SSH login after `sudo usermod -aG docker fatty`) or `sudo`. Roll back to host binary with `bash ~/data/taskmaster/scripts/rollback-docker.sh`. Full details in `docs/POCKET_ID.md` §4.1.
+
+- **Legacy user-only PID code sync (no root, never touches Caddyfile or docker):**
   ```bash
   bash ~/data/taskmaster/scripts/deploy-cuteboi.sh
   ```
-  Syncs `web/`, `server/`, `scripts/` (and `caddy/taskmaster.caddy` into the Caddy import directory if that directory is writable) and restarts Pocket ID + gateway as the current user on loopback (`127.0.0.1:14111` and `127.0.0.1:18081`). Note: the script runs **on cuteboi** against `~/data/taskmaster` (from Windows, first `scp`/tar-copy changed files into `~/data/taskmaster` over SSH port 222). Whenever `caddy/taskmaster.caddy` changed (e.g. `header_up X-Taskmaster-Access-Mode`), also run `bash ~/data/taskmaster/scripts/reload-caddy-import.sh` — restarting the gateway does not apply Caddyfile changes.
+  Syncs `web/`, `server/`, `scripts/`, Compose files (and `caddy/taskmaster.caddy` into the Caddy import directory if writable) and restarts legacy PID-managed Pocket ID + gateway on `127.0.0.1:14111` / `127.0.0.1:18081` — **refuses to restart PID services when Compose containers for the project are running** (run `deploy-compose.sh` instead). Whenever `caddy/taskmaster.caddy` changed (e.g. `header_up X-Taskmaster-Access-Mode`), also run `bash ~/data/taskmaster/scripts/reload-caddy-import.sh` — restarting the gateway or its container does not apply Caddyfile changes.
 
 - **Public Caddy wiring (standalone file + one `import` line; full steps in `docs/POCKET_ID.md` §6):**
   - `caddy/taskmaster.caddy` defines `taskmaster.eating-shits.dynv6.net` → gateway `127.0.0.1:18081` and `pocketid.eating-shits.dynv6.net` → Pocket ID `127.0.0.1:14111` (with LAN-only registration/admin `remote_ip` ACL returning 404 to public clients). Main `Caddyfile`'s Memos and `/auth/admin` content stays untouched; only one top-level line is added: `import /data/taskmaster-caddy/*.caddy` (using the container's existing `/data` mount at `/home/fatty/data/caddy/data/taskmaster-caddy/`).

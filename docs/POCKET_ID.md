@@ -144,11 +144,46 @@ handle {
     └── 2027-01-02-pocket-id-prep/   # 今晚改动前备份的 Caddyfile、nftables.conf、docker-compose.yml、.env、STATE.md（含原始 SHA256 与 Caddy 运行配置）
 ```
 
-当前进程由普通用户 `fatty` 运行，只监听本机回环地址，由系统 Caddy 反向代理到公网：
+进程只监听本机回环地址，由系统 Caddy 反向代理到公网（Compose 容器化后端口与 Caddy 配置完全不变）：
 
 - Pocket ID：监听 `127.0.0.1:14111`，`APP_URL=https://pocketid.eating-shits.dynv6.net`（公网 `https://pocketid.eating-shits.dynv6.net`）
 - 网关：监听 `127.0.0.1:18081`，`POCKET_ID_ISSUER=https://pocketid.eating-shits.dynv6.net`（公网 `https://taskmaster.eating-shits.dynv6.net`）
 - 系统 Caddy（Docker，80/443）：主 `Caddyfile` 保留 Memos 与 `/auth/admin` 不变，末尾一行 `import /data/taskmaster-caddy/*.caddy` 导入 Taskmaster 的两个独立站点块；容器自动为两个新主机名签发并管理真实 Let's Encrypt 证书。
+
+### 4.1 Docker Compose 部署（推荐目标形态；官方首选方式）
+
+Pocket ID 官方首选推荐就是 **Docker Compose + `restart: unless-stopped`**。仓库根目录提供 `docker-compose.yml`、`Dockerfile`、`.dockerignore`，与 cuteboi 上 `caddy`/`memos`/`rustdesk` 一致使用 `network_mode: host`、`restart: unless-stopped`、`TZ: Asia/Shanghai`，由 Docker 守护进程负责崩溃自启与开机自启（不再依赖 PID 脚本或 systemd linger）。
+
+- **`pocket-id` 服务**：`ghcr.io/pocket-id/pocket-id:v3`，`user: "1000:1000"`（官方默认镜像用户是 `65532:65532`，而现有 `./pocket-id` 文件属主为 `1000:1000` 且权限 `0600`）。`./pocket-id` 挂载到容器 `/pocket-id-data`，通过 Compose `environment` 覆盖 `DB_CONNECTION_STRING=/pocket-id-data/db`、`CACHE_PATH=/pocket-id-data/cache`、`UPLOAD_PATH=/pocket-id-data/uploads`、`PORT=14111`、`HOST=127.0.0.1`；`APP_URL`、`ENCRYPTION_KEY`、`STATIC_API_KEY`、`TRUST_PROXY` 由 `env_file: ./pocket-id/pocket-id.env` 提供。**磁盘上的 `pocket-id.env` 不改写宿主路径**，以便随时回滚宿主二进制。不配置 Pocket ID 容器 healthcheck（`pocket-id healthcheck` CLI 默认探测 1411，会误报）；由部署脚本在宿主探测 `http://127.0.0.1:14111/healthz`。
+- **`taskmaster-gateway` 服务**：根 `Dockerfile`（`node:22-slim` + `libnss-mdns` 用于解析 `8G.local`，只 `COPY server/` 与 `web/`，`USER 1000:1000`）。`./.env` 只读挂载到 `/app/.env`；`./pocket-id/pocket-id.env` 只读挂载到 `/run/pocket-id.env` 并设 `POCKET_ID_ENV_FILE=/run/pocket-id.env`，网关从文件读取 `STATIC_API_KEY` 而不放进容器环境变量（`docker inspect` 看不到密钥）。`POCKET_ID_ISSUER` 继续取 `.env`。`.dockerignore` 排除 `.env*`、`pocket-id/`、`logs/`、`run/`、`backups/`、`.git`、`.local` 等，密钥绝不进镜像层。
+- **铁律**：宿主二进制与容器绝不能同时运行（共享 SQLite DB 且争用端口 14111/18081）。迁移与回滚脚本会自动先停一方再启另一方。
+
+**迁移步骤（在 cuteboi 上执行）**：
+1. 解决 Docker 权限（当前 `fatty` 不在 `docker` 组，`sudo` 需密码）：让用户执行 `sudo usermod -aG docker fatty` 后**重新登录 SSH**，或直接用有密码的 sudo 运行后续命令。
+2. 同步仓库文件到 `~/data/taskmaster/`（含 `docker-compose.yml`、`Dockerfile`、`.dockerignore`、`server/`、`web/`、`scripts/`；不要同步本地 `.env` 或 `pocket-id/`，远端已有生产 `.env` 与数据）。若 `scripts/deploy-cuteboi.sh` 已在远端，也可用它同步代码（它检测到 Compose 容器运行时会跳过 PID 重启）。
+3. 运行迁移脚本：
+   ```bash
+   cd ~/data/taskmaster
+   bash scripts/deploy-compose.sh        # fatty 无 docker 组时可用 sudo bash scripts/deploy-compose.sh
+   ```
+   脚本顺序：先 `docker compose pull pocket-id` 和 `build taskmaster-gateway`（拉取/构建失败时旧服务仍在运行，不影响线上）→ `pocketid-user-service.sh stop all` 停旧进程 → 将 `db/`（含 `pocket-id.db`、`francis.db` 和 WAL，绝不删文件）、`uploads/`、`pocket-id.env`、`.env` 用 `cp -a` 备份到 `backups/<timestamp>-pre-docker/` → 确认 `14111`/`18081` 端口空闲（被未知进程占用则明确报错退出，不强杀）→ `docker compose up -d` → 循环检查 `14111/healthz`、`18081/healthz` 与 `/api/auth-config`（含 `accessMode`），失败自动打印 `docker compose ps` 与尾部日志并以非零退出。
+
+**日常管理（无需再碰 PID 文件）**：
+```bash
+cd ~/data/taskmaster
+docker compose ps
+docker compose logs --tail=100 pocket-id taskmaster-gateway
+docker compose restart                 # 或 up -d --build taskmaster-gateway（改网关代码后）
+```
+注意：若 `fatty` 尚未加入 `docker` 组，上述 `docker compose` 命令前加 `sudo`。改 `caddy/taskmaster.caddy` 后仍需运行 `scripts/reload-caddy-import.sh`（Caddy 的 reload 与容器重启相互独立）。
+
+**回滚到宿主二进制（数据与 passkey 保留）**：
+```bash
+bash ~/data/taskmaster/scripts/rollback-docker.sh
+# 或先仅停服务并移除 Caddy 入口（--stop-services 也会同时停 compose 容器）：
+bash ~/data/taskmaster/scripts/rollback-caddy-pocketid.sh --stop-services
+```
+`rollback-docker.sh` 执行 `docker compose down`（不加 `-v`，只删容器，保留 bind mount 的 `./pocket-id` 全部数据），再调用 `pocketid-user-service.sh start all`（读取未改写的宿主路径 `pocket-id.env` 与 `.env`）并做健康检查。若需从备份恢复数据库，先在双方服务都停止的状态下用 `backups/<timestamp>-pre-docker/db` 覆盖恢复整个 `db/` 目录。
 
 ## 5. 现在怎么试用（SSH 本地端口转发方式，不改系统配置）
 
@@ -247,7 +282,7 @@ sudo bash -c 'set -e; D=/home/fatty/data/caddy/data/taskmaster-caddy; mkdir -p "
 
 ### 一键完整还原命令
 
-1. 停掉 cuteboi 上今晚跑的两个用户态进程：
+1. 停掉 cuteboi 上运行的两个服务进程（若已切到 Docker Compose 用 `docker compose down` 或 `sudo docker compose -f ~/data/taskmaster/docker-compose.yml down`；若仍是用户态进程用下面命令）：
    ```bash
    ssh -p 222 fatty@eating-shits.dynv6.net 'bash ~/data/taskmaster/scripts/pocketid-user-service.sh stop all'
    ```

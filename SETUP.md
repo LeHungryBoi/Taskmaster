@@ -11,8 +11,8 @@
 浏览器（手机 / 电脑）
   |  HTTPS（Caddy cutover 后）或 SSH 本地端口转发（loopback 测试）
   v
-Taskmaster 网关 server/index.js（跑在 cuteboi，监听 127.0.0.1:18081）
-  |  1) 用 Pocket ID JWKS 验证 access token（签发者为 127.0.0.1:14111 的用户态 Pocket ID）
+Taskmaster 网关 server/index.js（跑在 cuteboi 的 taskmaster-gateway 容器，host 网络，监听 127.0.0.1:18081）
+  |  1) 用 Pocket ID JWKS 验证 access token（签发者为 127.0.0.1:14111 的 Pocket ID 容器）
   |  2) 服务端注入 LMSTUDIO_API_KEY（来自 ~/data/taskmaster/.env，0600）
   v
 http://8G.local:1234/v1  --(cuteboi mDNS 解析 8G.local)-->  Windows LM Studio（0.0.0.0:1234，API key 必填）
@@ -31,11 +31,14 @@ http://8G.local:1234/v1  --(cuteboi mDNS 解析 8G.local)-->  Windows LM Studio�
 /home/fatty/data/taskmaster/
 ├── web/                  # 静态网页源（index.html, styles.css, app.js, auth.js, llm.js, tools.js）
 ├── server/               # 零依赖 Node 网关（index.js, app.js, config.js, jwt-verifier.js, upstream.js, static-files.js）
-├── scripts/              # setup-pocket-id.mjs, pocketid-user-service.sh, deploy-cuteboi.sh, rollback-caddy-pocketid.sh
-├── pocket-id/            # 官方 Pocket ID 二进制（bin/pocket-id）、pocket-id.env（0600，含密钥）、SQLite 数据库 db/
-├── .env                  # LMSTUDIO_API_KEY + LMSTUDIO_BASE_URL + POCKET_ID_ISSUER / CLIENT_ID / INTERNAL_URL（0600）
-├── run/                  # PID 文件（pocket-id.pid, gateway.pid）与 last-caddy-backup
-├── logs/                 # pocket-id.log, gateway.log
+├── docker-compose.yml    # 两服务 Compose（pocket-id + taskmaster-gateway，host 网络，restart: unless-stopped）
+├── Dockerfile            # node:22-slim 网关镜像（含 libnss-mdns 解析 8G.local；仅 COPY server/ 与 web/）
+├── .dockerignore         # 排除 .env*、pocket-id/、backups/ 等，禁止密钥进镜像
+├── scripts/              # deploy-compose.sh, rollback-docker.sh, setup-pocket-id.mjs, pocketid-user-service.sh（旧模式/回滚）等
+├── pocket-id/            # ./pocket-id 挂载为容器 /pocket-id-data；pocket-id.env（0600，含密钥）、db/、uploads/（bin/ 为旧宿主二进制）
+├── .env                  # LMSTUDIO_API_KEY + LMSTUDIO_BASE_URL + POCKET_ID_ISSUER / CLIENT_ID / INTERNAL_URL（0600，只读挂载到 /app/.env）
+├── run/                  # 旧 PID 模式 PID 文件与 last-caddy-backup
+├── logs/                 # 旧 PID 模式 pocket-id.log / gateway.log（Compose 模式用 docker compose logs）
 ├── backups/              # 按日期/用途命名的配置备份（如 2027-01-02-pocket-id-prep/）
 └── MAINTENANCE.md        # 项目级维护说明
 ```
@@ -59,20 +62,31 @@ http://8G.local:1234/v1  --(cuteboi mDNS 解析 8G.local)-->  Windows LM Studio�
 - 登录页与登录后顶栏显示 `本地访问 · Local` / `公网访问 · Public` 徽标（来自 `/api/auth-config` 的 `accessMode`）。仅当内网且网关持有 Pocket ID `STATIC_API_KEY`（默认自动读同目录 `pocket-id/pocket-id.env`，也可用 `POCKET_ID_API_KEY` 覆盖，仅服务端使用）时，`allowRegistration` 为 `true` 并显示琥珀色虚线边框的「注册 Passkey（仅本地 Local）」按钮；公网隐藏且服务端 `POST /api/register-local` 返回 404。点击后为 `POCKET_ID_REGISTER_USERNAME`（默认 `master`）铸造 30 分钟一次性登录链接 `/lc/<token>?redirect=/signup/add-passkey`，在内网完成绑定后回主页登录；`allowUserSignups` 仍为 `disabled`。
 - 网页持有 Pocket ID access token 调网关 `/v1/*`；网关在服务端用 JWKS 验签后注入 `LMSTUDIO_API_KEY` 转发给 LM Studio。浏览器和 git 中都没有 `LMSTUDIO_API_KEY`。
 - 旧 `pair.mjs` / `qr.mjs` 与 `~/data/taskmaster/token` 静态令牌流程已被替代，不再由部署脚本生成。
-- 重新部署代码（仅用户态，不需要 root）：
+- 重新部署代码（Docker Compose 模式，仓库已就绪；cuteboi 现场迁移需先让 `fatty` 有 Docker 权限：`sudo usermod -aG docker fatty` 后重开 SSH，或用 `sudo` 执行 docker 命令）：
 
 ```bash
-# 在 cuteboi 上执行（从 Windows 部署需先通过 SSH 把 web/、server/、scripts/、caddy/taskmaster.caddy 同步到 ~/data/taskmaster/）
-bash ~/data/taskmaster/scripts/deploy-cuteboi.sh --user
+# 从 Windows 先通过 SSH（端口 222）同步 web/、server/、scripts/、docker-compose.yml、Dockerfile、.dockerignore 到 ~/data/taskmaster/
+# （不要覆盖远端生产 .env 和 pocket-id/ 数据目录）
+cd ~/data/taskmaster && bash scripts/deploy-compose.sh
 # 若 caddy/taskmaster.caddy 有改动（例如 header_up 访问模式头），必须再热重载 Caddy：
 bash ~/data/taskmaster/scripts/reload-caddy-import.sh
 ```
 
-- 服务管理（普通用户执行即可）：
+`deploy-compose.sh` 会先拉取 Pocket ID 镜像并构建网关镜像（失败不影响旧服务），再停旧 PID 进程、备份 `db/`/`uploads/`/`pocket-id.env`/`.env` 到 `backups/<timestamp>-pre-docker/`、确认 14111/18081 端口空闲后 `docker compose up -d` 并做回环健康检查。详见 `docs/POCKET_ID.md` §4.1。
+
+- 服务管理与回滚：
 
 ```bash
+# Compose 模式（未入 docker 组时加 sudo）
+cd ~/data/taskmaster
+docker compose ps / logs --tail=100 / restart all
+
+# 回滚到宿主二进制（docker compose down 保留数据，再启动旧用户态进程；切勿同时运行两边）
+bash ~/data/taskmaster/scripts/rollback-docker.sh
+
+# 旧 PID 模式（仅未迁移或回滚后使用）
 bash ~/data/taskmaster/scripts/pocketid-user-service.sh status
-bash ~/data/taskmaster/scripts/pocketid-user-service.sh restart all   # start / stop / restart / status
+bash ~/data/taskmaster/scripts/deploy-cuteboi.sh   # 检测到 Compose 容器在跑时会跳过 PID 重启
 ```
 
 ### 2.4 LM Studio 常用命令（Windows）
@@ -125,8 +139,10 @@ lms load huihui-granite-4.0-h-tiny-abliterated-i1 --identifier granite-tiny -y
 | `hbbs` | `~/data/rustdesk` | host | RustDesk ID/rendezvous server（`rustdesk/rustdesk-server:latest`） |
 | `hbbr` | `~/data/rustdesk` | host | RustDesk relay server |
 | `ddns-go` | `~/data/ddns-go` | host | ddns-go，维护 dynv6 AAAA；管理面板 9876 仅内网/Tailscale |
+| `pocket-id` | `~/data/taskmaster`（仓库 `docker-compose.yml`） | host | `ghcr.io/pocket-id/pocket-id:v3`，`user: "1000:1000"`，`./pocket-id:/pocket-id-data`，`127.0.0.1:14111`（Compose 迁移后启用） |
+| `taskmaster-gateway` | `~/data/taskmaster`（根 `Dockerfile` 构建） | host | `node:22-slim` + `libnss-mdns`，uid 1000，`127.0.0.1:18081`（Compose 迁移后启用） |
 
-> Docker 命令需要 sudo（`fatty` 不在 docker 组）。各服务用各自目录下的 `docker-compose.yml` 管理。
+> Docker 命令需要 docker 组或 sudo（截至文档更新时 `fatty` 不在 docker 组，迁移 Compose 前先 `sudo usermod -aG docker fatty` 并重开 SSH，或临时用 sudo）。各服务用各自目录下的 `docker-compose.yml` 管理。
 
 ### 3.4 `/home/fatty/data` 目录清单
 

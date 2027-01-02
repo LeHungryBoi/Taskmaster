@@ -17,11 +17,11 @@ Browser
   v
 Caddy (taskmaster.eating-shits.dynv6.net) -- sets X-Taskmaster-Access-Mode local|public from remote_ip ACL
   v
-Taskmaster gateway (server/index.js on cuteboi, currently 127.0.0.1:18081)
+Taskmaster gateway (server/index.js on cuteboi in taskmaster-gateway container with network_mode: host, 127.0.0.1:18081)
   | 1. Verifies Pocket ID access token (JWT) against Pocket ID JWKS (POCKET_ID_INTERNAL_URL=http://127.0.0.1:14111)
-  | 2. Adds Authorization: Bearer ${LMSTUDIO_API_KEY} from ~/data/taskmaster/.env
+  | 2. Adds Authorization: Bearer ${LMSTUDIO_API_KEY} from ~/data/taskmaster/.env (ro bind mount /app/.env)
   v
-http://8G.local:1234/v1   <-- mDNS A record resolution on cuteboi to Windows LAN IPv4 (currently 192.168.1.6)
+http://8G.local:1234/v1   <-- mDNS A record resolution to Windows LAN IPv4 (currently 192.168.1.6)
   v
 LM Studio on Windows GPU box (bound 0.0.0.0:1234, API key required; model granite-tiny)
 ```
@@ -29,6 +29,7 @@ LM Studio on Windows GPU box (bound 0.0.0.0:1234, API key required; model granit
 ### Verified facts (checked on live machines)
 
 - **Pocket ID on cuteboi:** `avahi-daemon` (0.8) is active, `libnss-mdns` installed, `/etc/nsswitch.conf` has `hosts: files mdns4_minimal [NOTFOUND=return] dns`. `getent ahostsv4 8G.local` returns `192.168.1.6`.
+- **mDNS inside the gateway container:** `node:22-slim` does not ship `libnss-mdns` and containers do not inherit the host's `/etc/nsswitch.conf`; the root `Dockerfile` therefore installs `libnss-mdns` (Debian postinst adds `mdns4_minimal` to nsswitch). With `network_mode: host`, `mdns4_minimal` resolves `8G.local` via direct multicast DNS on the host network even when `/run/avahi-daemon` is not bind-mounted into the container. Gateway container also uses `POCKET_ID_INTERNAL_URL=http://127.0.0.1:14111` to reach host-network Pocket ID over loopback (avoiding NAT hairpin and preserving `iss` validation against `POCKET_ID_ISSUER`).
 - **Direct LAN API call from cuteboi:** `curl http://8G.local:1234/v1/models` with `Authorization: Bearer $LMSTUDIO_API_KEY` returns **HTTP 200**; without key returns **401** on Windows.
 - **LM Studio config on Windows:** `~/.lmstudio/.internal/http-server-config.json` has `networkInterface: "0.0.0.0"`, `port: 1234`, `autoStartOnLaunch: true`. LM Studio listens on `0.0.0.0:1234`.
 - **Windows Firewall for LM Studio:** existing `LM Studio` inbound allow rules exist for `lm studio.exe` (TCP/UDP, Profile `Private, Public`, currently no RemoteAddress restriction). Public internet hosts cannot reach Windows directly through the router/NAT, but tightening the rule to Private profile + source `192.168.1.0/24` is recommended when convenient (requires admin PowerShell; not changed tonight).

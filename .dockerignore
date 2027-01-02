@@ -1,0 +1,16 @@
+# Never send secrets or runtime data into Docker build context / layers.
+.env
+.env.*
+pocket-id/
+logs/
+run/
+backups/
+.git
+.gitignore
+.local
+.codebuddy
+node_modules
+**/node_modules
+Android-Agent-Template
+docs/
+*.mp4
