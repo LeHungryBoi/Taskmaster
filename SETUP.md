@@ -51,7 +51,7 @@ http://8G.local:1234/v1  --(cuteboi mDNS 解析 8G.local)-->  Windows LM Studio�
   - `pocketid.eating-shits.dynv6.net` → `http://127.0.0.1:14111`（Pocket ID），注册相关路径（`/signup*`、`/st/*`、`/settings/account`、`/api/webauthn/register*`、`/api/webauthn/reauthenticate`、`/api/webauthn/credentials*`、`/api/signup*`）及管理后台（`/settings/admin*`、`/api/admin*`）受与 `/auth/admin` 相同的 `remote_ip` 内网白名单保护，公网返回 `404`；登录路径公网开放。详见 `docs/POCKET_ID.md` §2.1 与 §6。
 - nftables **不需要改动**（公网只访问 Caddy 已在监听的 80/443，Pocket ID 和网关只监听 `127.0.0.1`）。
 - 一旦上述一次性目录与 `import` 行就位，后续 `fatty` **无需 root** 就能改 `.caddy` 并用 `reload-caddy-import.sh`（admin API `127.0.0.1:2019` `/adapt`+`/load`，自动备份旧 JSON 配置）重载；回滚用 `rollback-caddy-pocketid.sh`（把 `taskmaster.caddy` 改名移出 `*.caddy` 通配再重载，主 Caddyfile 完全不动；通配匹配 0 个文件是合法的）。
-- 当前系统 `Caddyfile` 尚未写入这行 `import`（`root:root`，`fatty` 无写权限且 `sudo` 需密码），系统 Caddy 目前仍只跑 Memos。
+- **当前已正式上线生效**：两个子域名的 CNAME 已通过 dynv6 v2 API 建好（均指向 `eating-shits.dynv6.net`），主 `Caddyfile` 第 39 行已有 `import /data/taskmaster-caddy/*.caddy`（原内容除多一个空行外字节不变，改前备份在 `~/data/taskmaster/backups/20270102-133400-before-caddy-import/`）。两个新域名均已拿到真实 Let's Encrypt 证书。Pocket ID `APP_URL` 已切为 `https://pocketid.eating-shits.dynv6.net`，Taskmaster 公网入口为 `https://taskmaster.eating-shits.dynv6.net/`。已实测普通用户 `fatty` 执行 `reload-caddy-import.sh` 和 `rollback-caddy-pocketid.sh` 回滚/恢复成功且 Memos 全程 200。注意 `@pidLocalAllowed` 在 `/auth/admin` 网段基础上额外加了当前家庭 IPv6 前缀 `2408:8248:607:9760::/64`，否则家用 IPv6 访问注册页会被误拦成 404。
 
 ### 2.3 Pocket ID 与 passkey（替代旧的 Bearer token + 二维码配对）
 

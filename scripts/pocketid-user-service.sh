@@ -145,23 +145,32 @@ status_one() {
   fi
 }
 
+start_targets() {
+  case "$1" in
+    all) start_pocket_id; start_gateway ;;
+    pocket-id) start_pocket_id ;;
+    gateway) start_gateway ;;
+    *) echo "Unknown target: $1 (expected all|pocket-id|gateway)" >&2; exit 2 ;;
+  esac
+}
+
+stop_targets() {
+  case "$1" in
+    all) stop_one gateway "server/index.js"; stop_one pocket-id "pocket-id/bin/pocket-id" ;;
+    gateway) stop_one gateway "server/index.js" ;;
+    pocket-id) stop_one pocket-id "pocket-id/bin/pocket-id" ;;
+    *) echo "Unknown target: $1 (expected all|pocket-id|gateway)" >&2; exit 2 ;;
+  esac
+}
+
 CMD="${1:-status}"
 TARGET="${2:-all}"
 
 case "$CMD" in
   init) init_conf ;;
-  start)
-    [ "$TARGET" = "all" -o "$TARGET" = "pocket-id" ] && start_pocket_id
-    [ "$TARGET" = "all" -o "$TARGET" = "gateway" ] && start_gateway
-    ;;
-  stop)
-    [ "$TARGET" = "all" -o "$TARGET" = "gateway" ] && stop_one gateway "server/index.js"
-    [ "$TARGET" = "all" -o "$TARGET" = "pocket-id" ] && stop_one pocket-id "pocket-id/bin/pocket-id"
-    ;;
-  restart)
-    "$0" stop "$TARGET"
-    "$0" start "$TARGET"
-    ;;
+  start) start_targets "$TARGET" ;;
+  stop) stop_targets "$TARGET" ;;
+  restart) stop_targets "$TARGET"; start_targets "$TARGET" ;;
   status)
     status_one pocket-id "pocket-id/bin/pocket-id"
     status_one gateway "server/index.js"

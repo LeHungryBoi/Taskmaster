@@ -26,7 +26,8 @@ mkdir -p "$BK_DIR"
 curl -fsS -m 10 "$ADMIN/config/" -o "$BK_DIR/config.json"
 
 TMP_JSON="$(mktemp)"
-trap 'rm -f "$TMP_JSON"' EXIT
+TMP_CFG="$(mktemp)"
+trap 'rm -f "$TMP_JSON" "$TMP_CFG"' EXIT
 
 HTTP_CODE="$(curl -sS -m 20 -o "$TMP_JSON" -w '%{http_code}' \
   -X POST "$ADMIN/adapt?adapter=caddyfile" \
@@ -38,10 +39,24 @@ if [ "$HTTP_CODE" != "200" ]; then
   exit 1
 fi
 
+# /adapt wraps the config as {"warnings": [...], "result": {...}}; /load expects bare JSON config.
+python3 - "$TMP_JSON" "$TMP_CFG" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    d = json.load(f)
+for w in (d.get("warnings") or [])[:10]:
+    print("adapt warning:", w.get("message", str(w)), file=sys.stderr)
+cfg = d.get("result", d) if isinstance(d, dict) else d
+if not isinstance(cfg, dict) or "apps" not in cfg:
+    raise SystemExit("adapt result missing expected 'apps' config root")
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    json.dump(cfg, f)
+PY
+
 LOAD_CODE="$(curl -sS -m 30 -o "$BK_DIR/load-response.txt" -w '%{http_code}' \
   -X POST "$ADMIN/load" \
   -H 'Content-Type: application/json' \
-  --data-binary "@$TMP_JSON")"
+  --data-binary "@$TMP_CFG")"
 if [ "$LOAD_CODE" != "200" ]; then
   echo "ERROR: Caddy /load rejected config (HTTP $LOAD_CODE). Previous running config kept." >&2
   head -c 800 "$BK_DIR/load-response.txt" >&2; echo >&2

@@ -1,9 +1,10 @@
 # Taskmaster + Pocket ID (passkey 登录) 集成说明
 
-> 状态（2027-01-02 凌晨完成）：
-> - **已集成并用真实浏览器 passkey 端到端测试通过**（Pocket ID v3.6.0 + 项目自带网页 + 网关 + LM Studio `granite-tiny`）。
-> - **cuteboi 上今晚只在 `~/data/taskmaster/` 内运行了用户态服务**（Pocket ID `127.0.0.1:14111`、网关 `127.0.0.1:18081`），**没有改 Caddy、nftables、systemd、Docker 配置或任何系统设置**。
-> - 公网正式对外（`https://...` HTTPS + 自定义域名）只需要你起来后跑一条 `sudo` 命令改 Caddy（自动备份、自动校验、失败自动回滚），步骤见下文「明天正式上线」。
+> 当前状态（2027-01-02 13:40 已正式上线公网 HTTPS）：
+> - **Taskmaster 公网入口**：`https://taskmaster.eating-shits.dynv6.net/`（真实 Let's Encrypt 证书，未登录只见全屏登录页）。
+> - **Pocket ID 公网入口**：`https://pocketid.eating-shits.dynv6.net/`（`APP_URL` 已是该域名，真实 Let's Encrypt 证书；passkey 登录公网开放，passkey 注册仅限内网）。
+> - **Memos 与 nftables 未受影响**：`https://eating-shits.dynv6.net/`（Memos）与原有 `/auth/admin` ACL 原封不动（实测 200）；nftables 未改。Caddy 改动仅主 `Caddyfile` 末尾一行 `import /data/taskmaster-caddy/*.caddy` + 独立文件 `taskmaster.caddy`。
+> - **已用真实公网域名 + 真实 passkey（WebAuthn 虚拟验证器）跑通完整 E2E**，并在真实生产 Caddy 上验证了普通用户 `fatty` 非 root 回滚与恢复（回滚时 Memos 仍 200）。下文 §6 保留一次性接线的操作记录与复现命令。
 
 ## 1. Pocket ID 是什么、有没有 SDK / import？
 
@@ -76,7 +77,7 @@ passkey 注册发生在 **Pocket ID 自己的域名**上，不在 Taskmaster 的
 @pidLocalOnly path /signup /signup/* /st /st/* /settings/account /settings/admin /settings/admin/* /api/signup /api/signup/* /api/webauthn/register /api/webauthn/register/* /api/webauthn/reauthenticate /api/webauthn/credentials /api/webauthn/credentials/* /api/admin /api/admin/*
 
 handle @pidLocalOnly {
-  @pidLocalAllowed remote_ip 127.0.0.0/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fe80::/10 fd7a:115c:a1e0::/48 2408:8248:602:de00::/64
+  @pidLocalAllowed remote_ip 127.0.0.0/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fe80::/10 fd7a:115c:a1e0::/48 2408:8248:602:de00::/64 2408:8248:607:9760::/64
   handle @pidLocalAllowed {
     reverse_proxy http://127.0.0.1:14111
   }
@@ -90,7 +91,7 @@ handle {
 }
 ```
 
-- 内网白名单网段**逐字取自现有 `/auth/admin` 的 `@adminAllowed`**（回环、RFC1918 内网、Tailscale `100.64.0.0/10`、链路本地及既有 IPv6 段），未命中一律 `404`（不暴露接口是否存在，而不是 401/403），与 `/auth/admin` 策略一致。
+- 内网白名单网段取自现有 `/auth/admin` 的 `@adminAllowed`（回环、RFC1918 内网、Tailscale `100.64.0.0/10`、链路本地及 IPv6 段），并额外加入当前家庭 IPv6 前缀 `2408:8248:607:9760::/64`（因为旧 `/auth/admin` 写死的 `2408:8248:602:de00::/64` 已不是当前前缀，不加的话自己家 IPv6 访问会被拦成 404——已在真实生产 Caddy 上做 A/B 验证：加之前 Windows 公网 IPv6 访问 `register/start` 返回 `404`，加之后返回后端的 `401`）。未命中白名单一律 `404`（不暴露接口是否存在），与 `/auth/admin` 策略一致。`/auth/admin` 本身的配置未改动。
 - Caddy 没有配 `trusted_proxies` 时，`remote_ip` 只看真实 TCP 对端 IP，客户端伪造 `X-Forwarded-For` / `X-Real-IP` **无效**（已用真实 Caddy 二进制实测验证）。
 - 双重保险：`scripts/setup-pocket-id.mjs` 每次运行都会确保 Pocket ID 自身的 `allowUserSignups` 为 `"disabled"`（当前实例实测本来就是 `disabled`）。
 - **效果**：公网用户访问 Taskmaster → 只有登录页 → 点登录去 Pocket ID 做 passkey 验证 → 回来正常使用；公网用户手动敲 `/signup/add-passkey`、`/settings/account`、邀请链接或直接调注册 API 全部得到 404。从内网（家里 Wi-Fi / LAN）则可以正常打开这些注册路径绑定新 passkey。
@@ -142,11 +143,11 @@ handle {
     └── 2027-01-02-pocket-id-prep/   # 今晚改动前备份的 Caddyfile、nftables.conf、docker-compose.yml、.env、STATE.md（含原始 SHA256 与 Caddy 运行配置）
 ```
 
-当前进程由普通用户 `fatty` 运行，**只监听本机回环地址**：
+当前进程由普通用户 `fatty` 运行，只监听本机回环地址，由系统 Caddy 反向代理到公网：
 
-- Pocket ID：`127.0.0.1:14111`，`APP_URL=http://localhost:14111`（测试用地址）
-- 网关：`127.0.0.1:18081`
-- 系统 Caddy（Docker，80/443）**保持原样**（仍只反代 Memos 到 `127.0.0.1:5230`），因此现在公网 `https://eating-shits.dynv6.net/` 仍是原来的 Memos，今晚没有任何对外路由被改动。
+- Pocket ID：监听 `127.0.0.1:14111`，`APP_URL=https://pocketid.eating-shits.dynv6.net`（公网 `https://pocketid.eating-shits.dynv6.net`）
+- 网关：监听 `127.0.0.1:18081`，`POCKET_ID_ISSUER=https://pocketid.eating-shits.dynv6.net`（公网 `https://taskmaster.eating-shits.dynv6.net`）
+- 系统 Caddy（Docker，80/443）：主 `Caddyfile` 保留 Memos 与 `/auth/admin` 不变，末尾一行 `import /data/taskmaster-caddy/*.caddy` 导入 Taskmaster 的两个独立站点块；容器自动为两个新主机名签发并管理真实 Let's Encrypt 证书。
 
 ## 5. 现在怎么试用（SSH 本地端口转发方式，不改系统配置）
 
@@ -186,7 +187,9 @@ ssh -N \
 - 已在 Linux 上实测：该文件 `caddy validate` 通过；与当前系统 `Caddyfile` 合并内容经运行中容器 `/adapt` 解析通过；用户空间回环实测 Memos 和 `/auth/admin` 不受影响、Taskmaster 走网关鉴权、Pocket ID 内网可注册/公网注册 404。
 - **尚未生效到系统 Caddy**：因为主 `Caddyfile` 和容器挂载目录都是 `root:root`，`sudo` 需要密码，`fatty` 不能直接往里面建文件。
 
-### 只需你做一次的两步（完成后全部交给我，不需要你跑部署脚本）
+> 以下两步已于 2027-01-02 13:34–13:40 由 agent 通过 sudo / dynv6 API 实际执行完成（解析已生效、证书已签发、回调已切换）。保留命令作为全新机器复现参考。
+
+### 一次性接线两步（已完成；供复现参考）
 
 **1. 在 dynv6 面板加 2 条 CNAME 记录**（`https://dynv6.com` → zone `eating-shits.dynv6.net` → **Records** → **Add Record**）：
    - Name 填 `taskmaster`，类型 `CNAME`，Target 填 `eating-shits.dynv6.net`
@@ -222,7 +225,7 @@ sudo bash -c 'set -e; D=/home/fatty/data/caddy/data/taskmaster-caddy; mkdir -p "
 
 - **在内网注册 passkey**：一次性登录链接 `https://pocketid.eating-shits.dynv6.net/lc/<code>`（`setup-pocket-id.mjs` 输出的 `loginUrl`），或内网浏览器打开 `https://pocketid.eating-shits.dynv6.net/settings/account` 点 **Add passkey**。
 - **公网使用**：手机在外打开 `https://taskmaster.eating-shits.dynv6.net/` → 只看到全屏登录页 → 用 passkey 登录即可正常使用；公网访问 `/signup*`、`/settings/account`、注册 API 或 Pocket ID 管理后台全部返回 `404`。
-- **内网 ACL 的 IPv6 前缀注意点**：`@pidLocalAllowed` 网段与 `/auth/admin` 完全一致，其中写死的 IPv6 段是 `2408:8248:602:de00::/64`，而 cuteboi 当前 IPv6 前缀是 `2408:8248:607:9760::/64`。两个新子域名都是 IPv6（AAAA）访问，如果你在家用 IPv6 打开注册页拿到 `404`，说明来源 IPv6 不在白名单里——直接把 `caddy/taskmaster.caddy` 里 `@pidLocalAllowed remote_ip ...` 那行的 `2408:8248:602:de00::/64` 改成/补上当前前缀（如 `2408:8248:607:9760::/64`），再跑 `reload-caddy-import.sh` 即可（普通用户权限足够）。
+- **内网 ACL 的 IPv6 前缀注意点**：`taskmaster.caddy` 中 `@pidLocalAllowed` 已包含 `/auth/admin` 的全部网段并补上当前家庭 IPv6 前缀 `2408:8248:607:9760::/64`。如果将来运营商换了 IPv6 前缀导致内网打开注册页拿到 `404`，直接把 `caddy/taskmaster.caddy`（或生效目录里的 `taskmaster.caddy`）里那行的 IPv6 前缀改成新前缀，再跑 `bash ~/data/taskmaster/scripts/reload-caddy-import.sh` 即可（普通用户权限足够，无需 sudo）。
 
 ## 7. 今晚改了什么 & 如何做到「相当于今晚什么事都没发生」
 
@@ -273,6 +276,10 @@ sudo bash -c 'set -e; D=/home/fatty/data/caddy/data/taskmaster-caddy; mkdir -p "
 | **cuteboi Linux 机器用户空间独立文件实测**（Linux Caddy v2.11.9 二进制放在 `~/data/taskmaster/bin/caddy`） | 在 cuteboi 用户空间运行回环 HTTP 实例（无证书、不碰系统 Caddy；同时用容器 `/adapt` 验证合并） | PASS：① `taskmaster.caddy` 在 Linux 上 `caddy validate` 通过；② 主 Caddyfile + `taskmaster.caddy` 内容经系统 Caddy 容器 `/adapt` 解析通过（只读）；③ 内网来源真实 Memos 与 `/auth/admin` 返回码和直连完全一致，`taskmaster.` 主机返回含 `login-screen` 页面且 `/v1/models` 无 token 返回网关 401，Pocket ID `/login`、`/api/webauthn/login/start` 与 `/api/webauthn/register/start` 全部到达后端；④ 模拟公网来源（仅改 `@pidLocalAllowed` 的 remote_ip 为 `203.0.113.7/32`）所有注册/管理路径（GET/POST，含伪造 `X-Forwarded-For: 127.0.0.1`）全部返回空 body `404`，而 passkey 登录接口返回 200 challenge。测试后临时进程与临时目录已全部清理，系统 `Caddyfile` 与 `nftables.conf` SHA256 与备份一致 |
 | **真实 Caddy 二进制运行时测试**（Caddy v2.11.9 官方 Windows 二进制反代到 cuteboi Pocket ID） | 本地临时启动两组 Caddy（内网白名单含 `127.0.0.1` vs 仅 `203.0.113.7/32` 模拟公网来源） | PASS：① 精确生产块合并后的 Caddyfile 通过 `caddy validate`；② 内网来源 `/login`、`/api/webauthn/login/start`、`/signup/add-passkey`、`/st/*`、`/api/webauthn/register/start` 全部到达 Pocket ID（非 404）；③ 模拟公网来源所有注册/账户/管理路径（GET/POST）均返回 Caddy 空 body `404`，伪造 `X-Forwarded-For: 127.0.0.1` 仍为 `404`，而 `/login`（200）、`/api/webauthn/login/start`（200 challenge）、`/api/webauthn/login/finish`（400 到达后端）、`/.well-known/openid-configuration`（200）全部正常 |
 | `setup-pocket-id.mjs` 强制 `allowUserSignups=disabled` | 对运行中的 Pocket ID `GET` + `PUT /api/admin/application-configuration` | PASS（返回 200，值保持 `disabled`） |
+| **正式上线生产 HTTPS E2E**（真实域名 `https://taskmaster.eating-shits.dynv6.net/` + `https://pocketid.eating-shits.dynv6.net`，真实 Let's Encrypt 证书，Chrome 真实 HTTPS 加载验证证书链） | `node scripts/e2e_pocketid_chrome.mjs`（config 指向正式域名，`--no-proxy-server` 直连） | PASS：注册 passkey → 未登录纯登录页（0 次 `/v1`）→ passkey 登录 → `在线 · granite-tiny` → 10 骰子 [2,2,5,5,1,1,6,2,6,3] 总和 33 均值 3.3 正确 → 退出回纯登录页，临时用户已清理 |
+| 真实证书严格校验（Windows 系统信任库，无 `-k`、绕过本地代理 `--noproxy '*'`） | `curl.exe --noproxy '*'` 检查各域名 | PASS：Memos `/` 200、Taskmaster `/` 200 与 `/api/auth-config` issuer 正确、Pocket ID `/healthz` 204 与 `/login` 200（`curl` 若不加 `--noproxy '*'` 会走本地代理 `127.0.0.1:2080` 导致 SSL 报错，测试时注意绕过代理） |
+| 生产 Caddy ACL 真实 A/B 验证（同一客户端公网 IPv6 在加/不加当前前缀下） | Windows `curl https://pocketid.eating-shits.dynv6.net/api/webauthn/register/start` | PASS：未加 `2408:8248:607:9760::/64` 时返回空 body `404`（被 Caddy 拦截）；补入后返回 `401` JSON `not_signed_in`（通过 ACL 到达 Pocket ID） |
+| **生产非 root 热重载与回滚/恢复演练**（在 cuteboi 以 `fatty` 普通用户执行） | `reload-caddy-import.sh` 与 `rollback-caddy-pocketid.sh` | PASS：`reload-caddy-import.sh`（修复 `.result` 解包后）经 admin API 热重载成功且自动备份旧 JSON 配置；`rollback-caddy-pocketid.sh` 将 `taskmaster.caddy` 移出 `*.caddy` 匹配后 Taskmaster 立即下线而 **Memos 全程 200**；重新复制文件 reload 后全部恢复 200/204 |
 
 ## 9. 已知限制与安全提醒
 
