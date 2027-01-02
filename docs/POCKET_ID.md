@@ -150,16 +150,16 @@ handle {
 - 网关：监听 `127.0.0.1:18081`，`POCKET_ID_ISSUER=https://pocketid.eating-shits.dynv6.net`（公网 `https://taskmaster.eating-shits.dynv6.net`）
 - 系统 Caddy（Docker，80/443）：主 `Caddyfile` 保留 Memos 与 `/auth/admin` 不变，末尾一行 `import /data/taskmaster-caddy/*.caddy` 导入 Taskmaster 的两个独立站点块；容器自动为两个新主机名签发并管理真实 Let's Encrypt 证书。
 
-### 4.1 Docker Compose 部署（推荐目标形态；官方首选方式）
+### 4.1 Docker Compose 部署（cuteboi 生产已上线；官方首选方式）
 
 Pocket ID 官方首选推荐就是 **Docker Compose + `restart: unless-stopped`**。仓库根目录提供 `docker-compose.yml`、`Dockerfile`、`.dockerignore`，与 cuteboi 上 `caddy`/`memos`/`rustdesk` 一致使用 `network_mode: host`、`restart: unless-stopped`、`TZ: Asia/Shanghai`，由 Docker 守护进程负责崩溃自启与开机自启（不再依赖 PID 脚本或 systemd linger）。
 
 - **`pocket-id` 服务**：`ghcr.io/pocket-id/pocket-id:v3`，`user: "1000:1000"`（官方默认镜像用户是 `65532:65532`，而现有 `./pocket-id` 文件属主为 `1000:1000` 且权限 `0600`）。`./pocket-id` 挂载到容器 `/pocket-id-data`，通过 Compose `environment` 覆盖 `DB_CONNECTION_STRING=/pocket-id-data/db`、`CACHE_PATH=/pocket-id-data/cache`、`UPLOAD_PATH=/pocket-id-data/uploads`、`PORT=14111`、`HOST=127.0.0.1`；`APP_URL`、`ENCRYPTION_KEY`、`STATIC_API_KEY`、`TRUST_PROXY` 由 `env_file: ./pocket-id/pocket-id.env` 提供。**磁盘上的 `pocket-id.env` 不改写宿主路径**，以便随时回滚宿主二进制。不配置 Pocket ID 容器 healthcheck（`pocket-id healthcheck` CLI 默认探测 1411，会误报）；由部署脚本在宿主探测 `http://127.0.0.1:14111/healthz`。
-- **`taskmaster-gateway` 服务**：根 `Dockerfile`（`node:22-slim` + `libnss-mdns` 用于解析 `8G.local`，只 `COPY server/` 与 `web/`，`USER 1000:1000`）。`./.env` 只读挂载到 `/app/.env`；`./pocket-id/pocket-id.env` 只读挂载到 `/run/pocket-id.env` 并设 `POCKET_ID_ENV_FILE=/run/pocket-id.env`，网关从文件读取 `STATIC_API_KEY` 而不放进容器环境变量（`docker inspect` 看不到密钥）。`POCKET_ID_ISSUER` 继续取 `.env`。`.dockerignore` 排除 `.env*`、`pocket-id/`、`logs/`、`run/`、`backups/`、`.git`、`.local` 等，密钥绝不进镜像层。
+- **`taskmaster-gateway` 服务**：根 `Dockerfile`（`public.ecr.aws/docker/library/node:22-slim` 官方 ECR 镜像 + `libnss-mdns`，并只读挂载 `/run/avahi-daemon` 通过宿主 Avahi 解析 `8G.local`，只 `COPY server/` 与 `web/`，`USER 1000:1000`）。`./.env` 只读挂载到 `/app/.env`；`./pocket-id/pocket-id.env` 只读挂载到 `/run/pocket-id.env` 并设 `POCKET_ID_ENV_FILE=/run/pocket-id.env`，网关从文件读取 `STATIC_API_KEY` 而不放进容器环境变量（`docker inspect` 看不到密钥）。`POCKET_ID_ISSUER` 继续取 `.env`。`.dockerignore` 排除 `.env*`、`pocket-id/`、`logs/`、`run/`、`backups/`、`.git`、`.local` 等，密钥绝不进镜像层。
 - **铁律**：宿主二进制与容器绝不能同时运行（共享 SQLite DB 且争用端口 14111/18081）。迁移与回滚脚本会自动先停一方再启另一方。
 
 **迁移步骤（在 cuteboi 上执行）**：
-1. 解决 Docker 权限（当前 `fatty` 不在 `docker` 组，`sudo` 需密码）：让用户执行 `sudo usermod -aG docker fatty` 后**重新登录 SSH**，或直接用有密码的 sudo 运行后续命令。
+1. Docker 权限：`fatty` 不在 `docker` 组（有意保持），使用有密码的 `sudo` 运行部署/管理命令（无需改 `docker` 组）。`docker.service` 已是 `enabled`（开机自启）。注意 cuteboi 的 containerd snapshotter 通过 `socks5://` 守护进程代理解析 `docker.io` 元数据会超时，`Dockerfile` 已从 `public.ecr.aws/docker/library/node:22-slim`（Docker 官方镜像的 ECR Public 镜像源）直接拉取基础镜像。
 2. 同步仓库文件到 `~/data/taskmaster/`（含 `docker-compose.yml`、`Dockerfile`、`.dockerignore`、`server/`、`web/`、`scripts/`；不要同步本地 `.env` 或 `pocket-id/`，远端已有生产 `.env` 与数据）。若 `scripts/deploy-cuteboi.sh` 已在远端，也可用它同步代码（它检测到 Compose 容器运行时会跳过 PID 重启）。
 3. 运行迁移脚本：
    ```bash
@@ -179,7 +179,7 @@ docker compose restart                 # 或 up -d --build taskmaster-gateway（
 
 **回滚到宿主二进制（数据与 passkey 保留）**：
 ```bash
-bash ~/data/taskmaster/scripts/rollback-docker.sh
+sudo bash ~/data/taskmaster/scripts/rollback-docker.sh   # sudo 下会自动 drop 到目录属主启动旧进程
 # 或先仅停服务并移除 Caddy 入口（--stop-services 也会同时停 compose 容器）：
 bash ~/data/taskmaster/scripts/rollback-caddy-pocketid.sh --stop-services
 ```

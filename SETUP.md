@@ -140,7 +140,7 @@ lms load huihui-granite-4.0-h-tiny-abliterated-i1 --identifier granite-tiny -y
 | `hbbr` | `~/data/rustdesk` | host | RustDesk relay server |
 | `ddns-go` | `~/data/ddns-go` | host | ddns-go，维护 dynv6 AAAA；管理面板 9876 仅内网/Tailscale |
 | `pocket-id` | `~/data/taskmaster`（仓库 `docker-compose.yml`） | host | `ghcr.io/pocket-id/pocket-id:v3`，`user: "1000:1000"`，`./pocket-id:/pocket-id-data`，`127.0.0.1:14111`（Compose 迁移后启用） |
-| `taskmaster-gateway` | `~/data/taskmaster`（根 `Dockerfile` 构建） | host | `node:22-slim` + `libnss-mdns`，uid 1000，`127.0.0.1:18081`（Compose 迁移后启用） |
+| `taskmaster-gateway` | `~/data/taskmaster`（根 `Dockerfile` 构建） | host | ECR `node:22-slim` + `libnss-mdns` + Avahi socket，uid 1000，`127.0.0.1:18081`（cuteboi 已上线） |
 
 > Docker 命令需要 docker 组或 sudo（截至文档更新时 `fatty` 不在 docker 组，迁移 Compose 前先 `sudo usermod -aG docker fatty` 并重开 SSH，或临时用 sudo）。各服务用各自目录下的 `docker-compose.yml` 管理。
 

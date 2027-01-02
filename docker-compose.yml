@@ -40,6 +40,8 @@ services:
     volumes:
       - ./.env:/app/.env:ro
       - ./pocket-id/pocket-id.env:/run/pocket-id.env:ro
+      # Share host Avahi socket so libnss-mdns resolves LAN mDNS names (8G.local) reliably.
+      - /run/avahi-daemon:/run/avahi-daemon:ro
     depends_on:
       - pocket-id
     healthcheck:

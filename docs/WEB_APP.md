@@ -68,12 +68,12 @@ UI logic and pure OIDC/LLM/tool logic stay in separate modules per `AGENTS.md`.
 
 ## Deployment to cuteboi
 
-- **Docker Compose (primary topology; live migration pending Docker group access for `fatty`):**
+- **Docker Compose (primary topology; LIVE on cuteboi):**
   From Windows, sync changed files (`web/`, `server/`, `scripts/`, `docker-compose.yml`, `Dockerfile`, `.dockerignore`, `caddy/taskmaster.caddy`) over SSH port 222 into `~/data/taskmaster/` (never overwrite remote `.env` or `pocket-id/`). Then on cuteboi:
   ```bash
   cd ~/data/taskmaster && bash scripts/deploy-compose.sh
   ```
-  `deploy-compose.sh` pulls/builds images **before** stopping legacy host processes, backs up `pocket-id/db`, `uploads/`, `pocket-id.env` and `.env` to `backups/<timestamp>-pre-docker/`, verifies ports `14111`/`18081` are free, starts both containers (`network_mode: host`, `restart: unless-stopped`) and verifies loopback health + `/api/auth-config`. Requires `fatty` in `docker` group (fresh SSH login after `sudo usermod -aG docker fatty`) or `sudo`. Roll back to host binary with `bash ~/data/taskmaster/scripts/rollback-docker.sh`. Full details in `docs/POCKET_ID.md` §4.1.
+  `deploy-compose.sh` pulls/builds images **before** stopping legacy host processes, backs up `pocket-id/db`, `uploads/`, `pocket-id.env` and `.env` to `backups/<timestamp>-pre-docker/`, verifies ports `14111`/`18081` are free, starts both containers (`network_mode: host`, `restart: unless-stopped`) and verifies loopback health + `/api/auth-config`. Run with `sudo` (`fatty` intentionally not in `docker` group). Gateway mounts `/run/avahi-daemon:ro` so `libnss-mdns` resolves `8G.local` via host Avahi (verified `LM Studio` upstream HTTP 200 with `.env` API key). Roll back to host binary with `sudo bash ~/data/taskmaster/scripts/rollback-docker.sh`. Full details in `docs/POCKET_ID.md` §4.1.
 
 - **Legacy user-only PID code sync (no root, never touches Caddyfile or docker):**
   ```bash
