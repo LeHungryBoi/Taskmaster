@@ -1,61 +1,53 @@
 #!/usr/bin/env bash
-# Restore a previously backed-up Caddyfile for Taskmaster on cuteboi and optionally stop user services.
+# Roll back Taskmaster's Caddy routes without touching Memos config.
 #
-# Usage:
-#   sudo bash rollback-caddy-pocketid.sh [backup_Caddyfile_path] [--stop-services]
-#     - With no backup path argument, uses the last backup recorded by deploy-cuteboi.sh
-#       (~/data/taskmaster/run/last-caddy-backup).
-#     - Restores ONLY the Caddyfile and reloads Caddy (never restarts containers, never touches nftables).
-#     - --stop-services also stops the user-space Pocket ID + gateway processes under ~/data/taskmaster.
+# Default rollback (no root required once /home/fatty/data/caddy/data/taskmaster-caddy is owned by fatty):
+#   moves taskmaster.caddy out of the `*.caddy` glob (renames to taskmaster.caddy.disabled.<timestamp>)
+#   and reloads Caddy through scripts/reload-caddy-import.sh (admin API /adapt + /load).
+#
+# Options:
+#   --remove-import-line     Also remove the single `import /data/taskmaster-caddy/*.caddy` line from Caddyfile
+#                            (requires root/sudo for Caddyfile write, or run under sudo).
+#   --stop-services          Also stop user-space Pocket ID + gateway processes in ~/data/taskmaster.
 
 set -euo pipefail
 
-BACKUP_ARG=""
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOME_DIR="${HOME:-$(getent passwd "$(id -un)" | cut -d: -f6)}"
+PROJECT_DIR="${TASKMASTER_HOME:-$HOME_DIR/data/taskmaster}"
+CADDYFILE="$HOME_DIR/data/caddy/Caddyfile"
+IMPORT_DIR="${TASKMASTER_CADDY_DIR:-$HOME_DIR/data/caddy/data/taskmaster-caddy}"
+REMOVE_IMPORT=0
 STOP_SERVICES=0
+
 for arg in "$@"; do
   case "$arg" in
+    --remove-import-line) REMOVE_IMPORT=1 ;;
     --stop-services) STOP_SERVICES=1 ;;
-    -*) echo "Unknown flag: $arg" >&2; exit 2 ;;
-    *) BACKUP_ARG="$arg" ;;
+    *) echo "Unknown argument: $arg" >&2; exit 2 ;;
   esac
 done
 
-if [ "$(id -u)" -ne 0 ] && [ "$STOP_SERVICES" = "0" ]; then
-  echo "Run with sudo (needed to write Caddyfile and reload caddy container)." >&2
-  exit 1
-fi
+shopt -s nullglob
+for f in "$IMPORT_DIR"/*.caddy; do
+  dest="$f.disabled.$(date +%s)"
+  mv "$f" "$dest"
+  echo "Disabled: $f -> $dest"
+done
+shopt -u nullglob
 
-RUN_USER="${SUDO_USER:-${TASKMASTER_USER:-fatty}}"
-if [ -z "$RUN_USER" ] || [ "$RUN_USER" = "root" ]; then
-  RUN_USER="fatty"
-fi
-HOME_DIR="$(getent passwd "$RUN_USER" | cut -d: -f6)"
-PROJECT_DIR="${TASKMASTER_HOME:-$HOME_DIR/data/taskmaster}"
-CADDYFILE="$HOME_DIR/data/caddy/Caddyfile"
-
-if [ -z "$BACKUP_ARG" ] && [ -f "$PROJECT_DIR/run/last-caddy-backup" ]; then
-  BACKUP_ARG="$(cat "$PROJECT_DIR/run/last-caddy-backup")"
-fi
-
-if [ "$STOP_SERVICES" = "1" ]; then
-  if [ "$(id -u)" -eq 0 ]; then
-    runuser -u "$RUN_USER" -- bash "$PROJECT_DIR/scripts/pocketid-user-service.sh" stop all || true
-  else
-    bash "$PROJECT_DIR/scripts/pocketid-user-service.sh" stop all || true
-  fi
-fi
-
-if [ -n "$BACKUP_ARG" ]; then
-  if [ ! -f "$BACKUP_ARG" ]; then
-    echo "ERROR: backup Caddyfile not found: $BACKUP_ARG" >&2
+if [ "$REMOVE_IMPORT" = "1" ]; then
+  if [ ! -w "$CADDYFILE" ] && [ "$(id -u)" -ne 0 ]; then
+    echo "ERROR: $CADDYFILE is not writable by current user; run with sudo to remove the import line." >&2
     exit 1
   fi
-  cp -a "$CADDYFILE" "$PROJECT_DIR/run/Caddyfile.pre-rollback.$(date +%s)" 2>/dev/null || true
-  cp -a "$BACKUP_ARG" "$CADDYFILE"
-  echo "Restored Caddyfile from: $BACKUP_ARG"
-  docker exec caddy caddy validate --config /etc/caddy/Caddyfile
-  docker exec caddy caddy reload --config /etc/caddy/Caddyfile
-  echo "Caddy reloaded with restored configuration."
-else
-  echo "No Caddy backup found to restore (nothing changed in Caddy)."
+  cp -a "$CADDYFILE" "$PROJECT_DIR/run/Caddyfile.pre-remove-import.$(date +%s)" 2>/dev/null || true
+  sed -i '\|^[[:space:]]*import /data/taskmaster-caddy/\*\.caddy[[:space:]]*$|d' "$CADDYFILE"
+  echo "Removed import line from $CADDYFILE"
+fi
+
+bash "$SCRIPT_DIR/reload-caddy-import.sh"
+
+if [ "$STOP_SERVICES" = "1" ]; then
+  bash "$PROJECT_DIR/scripts/pocketid-user-service.sh" stop all || true
 fi

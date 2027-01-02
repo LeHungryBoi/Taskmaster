@@ -17,8 +17,10 @@ Full Pocket ID setup, provisioning, and Caddy cutover/rollback steps: [`docs/POC
 | `server/` | Node 20 zero-dependency gateway: verifies Pocket ID access tokens via JWKS, injects `LMSTUDIO_API_KEY` server-side on allowed `/v1/*` calls, serves `web/` and `/api/auth-config` |
 | `scripts/setup-pocket-id.mjs` | Idempotent REST API provisioning of group/user/public PKCE client + `allowUserSignups=disabled` + one-time login link + `.env` update |
 | `scripts/pocketid-user-service.sh` | Non-root process manager inside `~/data/taskmaster` (no systemd, no Docker) |
-| `scripts/deploy-cuteboi.sh` | `--user` non-root sync/restart; root mode adds backed-up Caddy cutover (`/taskmaster` block + Pocket ID site block with local-only registration ACL) with validation & auto-rollback |
-| `scripts/update-caddyfile.py` | Pure/idempotent Caddyfile block merger used by `deploy-cuteboi.sh` (preserves `/auth/admin` and Memos routes) |
+| `caddy/taskmaster.caddy` | Standalone Caddy sites (`taskmaster.*` → gateway, `pocketid.*` → Pocket ID with LAN-only registration ACL), imported via one top-level line in main Caddyfile |
+| `scripts/deploy-cuteboi.sh` | Pure non-root user-space code sync + service restart (refuses root; never touches Caddyfile or docker); syncs `taskmaster.caddy` if import dir is writable |
+| `scripts/reload-caddy-import.sh` | Non-root Caddy reload via loopback admin API `/adapt` + `/load` (backs up previous running JSON config to `backups/`) |
+| `scripts/rollback-caddy-pocketid.sh` | Non-root rollback: moves `taskmaster.caddy` out of `*.caddy` glob and reloads via admin API (`--remove-import-line` for root Caddyfile cleanup) |
 
 UI logic and pure OIDC/LLM/tool logic stay in separate modules per `AGENTS.md`.
 
@@ -58,15 +60,12 @@ UI logic and pure OIDC/LLM/tool logic stay in separate modules per `AGENTS.md`.
 
 ## Deployment to cuteboi
 
-- **User-only (no root, touches nothing outside `~/data/taskmaster/`):**
+- **User-only code sync (no root, never touches Caddyfile or docker):**
   ```bash
-  bash ~/data/taskmaster/scripts/deploy-cuteboi.sh --user
+  bash ~/data/taskmaster/scripts/deploy-cuteboi.sh
   ```
-  Syncs `web/`, `server/`, `scripts/` and restarts Pocket ID + gateway as the current user on loopback (`127.0.0.1:14111` and `127.0.0.1:18081`). Access from Windows via SSH local port-forward (see `docs/POCKET_ID.md` §5).
+  Syncs `web/`, `server/`, `scripts/` (and `caddy/taskmaster.caddy` into the Caddy import directory if that directory is writable) and restarts Pocket ID + gateway as the current user on loopback (`127.0.0.1:14111` and `127.0.0.1:18081`).
 
-- **Public Caddy cutover (`/taskmaster/` → gateway, requires sudo):**
-  ```bash
-  sudo bash ~/data/taskmaster/scripts/deploy-cuteboi.sh
-  sudo bash ~/data/taskmaster/scripts/rollback-caddy-pocketid.sh --stop-services   # rollback
-  ```
-  Root mode still runs services as the non-root user (`runuser`), copies into `~/data/taskmaster/web/` and `server/` (never relies on `file_server`), backs up Caddyfile into `~/data/taskmaster/backups/<timestamp>-caddy-taskmaster-deploy/`, and runs `update-caddyfile.py` to idempotently replace two blocks: `# BEGIN TASKMASTER WEB` inside `eating-shits.dynv6.net`, and top-level `# BEGIN POCKETID SITE` (`POCKET_ID_DOMAIN`, default `pocketid.eating-shits.dynv6.net`) which reverse-proxies Pocket ID with LAN-only passkey registration/admin ACL (same `remote_ip` ranges as `/auth/admin`). It validates + reloads Caddy and restores the backup automatically on any failure.
+- **Public Caddy wiring (standalone file + one `import` line; full steps in `docs/POCKET_ID.md` §6):**
+  - `caddy/taskmaster.caddy` defines `taskmaster.eating-shits.dynv6.net` → gateway `127.0.0.1:18081` and `pocketid.eating-shits.dynv6.net` → Pocket ID `127.0.0.1:14111` (with LAN-only registration/admin `remote_ip` ACL returning 404 to public clients). Main `Caddyfile`'s Memos and `/auth/admin` content stays untouched; only one top-level line is added: `import /data/taskmaster-caddy/*.caddy` (using the container's existing `/data` mount at `/home/fatty/data/caddy/data/taskmaster-caddy/`).
+  - One-time creation of that directory and adding the `import` line requires root/sudo; afterwards `fatty` can edit `taskmaster.caddy`, reload without root (`bash scripts/reload-caddy-import.sh`), and roll back without root (`bash scripts/rollback-caddy-pocketid.sh` — moves `taskmaster.caddy` out of the `*.caddy` glob and reloads).

@@ -42,12 +42,16 @@ http://8G.local:1234/v1  --(cuteboi mDNS 解析 8G.local)-->  Windows LM Studio�
 
 - 不再把 `web/` 放到 Caddy 的 `/home/fatty/data/caddy/data/taskmaster/` 静态目录直接对外服务（那样会绕过令牌校验）；Caddy 只反向代理到网关端口。
 
-### 2.2 Caddy 路由（正式 cutover 时由 `deploy-cuteboi.sh` 写入）
+### 2.2 Caddy 配置（独立文件 + 一行 `import`，与 Memos 完全隔离）
 
-- 部署时通过 `scripts/update-caddyfile.py` 幂等维护两处标记块（Memos 和 `/auth/admin` ACL 不动）：
-  1. `eating-shits.dynv6.net` 内 `# BEGIN TASKMASTER WEB` … `# END TASKMASTER WEB` 块：`redir /taskmaster /taskmaster/`，以及 `handle_path /taskmaster/* { reverse_proxy http://127.0.0.1:18081 { flush_interval -1 } }`（剥掉 `/taskmaster` 前缀后交给网关）。
-  2. 顶层 `# BEGIN POCKETID SITE` … `# END POCKETID SITE` 块：`POCKET_ID_DOMAIN`（默认 `pocketid.eating-shits.dynv6.net`）反代到 `http://127.0.0.1:14111`，其中 passkey 注册相关路径（`/signup*`、`/st/*`、`/settings/account`、`/api/webauthn/register*`、`/api/webauthn/reauthenticate`、`/api/webauthn/credentials*`、`/api/signup*`）及 Pocket ID 管理后台（`/settings/admin*`、`/api/admin*`）受与 `/auth/admin` 相同的 `@pidLocalAllowed remote_ip` 内网白名单保护，公网来源返回 `404`；登录路径 `/login`、`/authorize`、`/api/webauthn/login/*`、`/api/oidc/*` 公网保持开放。详见 `docs/POCKET_ID.md` §2.1 与 §6。
-- 正式 cutover 前，系统 `Caddyfile` **保持不变**（只含 Memos 反代 `127.0.0.1:5230` 和 `/auth/admin` ACL）。
+- Taskmaster 的全部 Caddy 配置只放在一个独立文件 **`caddy/taskmaster.caddy`**（仓库规范源，cuteboi 上主副本在 `~/data/taskmaster/caddy/taskmaster.caddy`，生效位置在宿主 `/home/fatty/data/caddy/data/taskmaster-caddy/taskmaster.caddy` → 容器内 `/data/taskmaster-caddy/taskmaster.caddy`）。
+- 主 `Caddyfile` 原有 `eating-shits.dynv6.net`（Memos）和 `/auth/admin` ACL **内容一字不改**，只在顶层加一行：`import /data/taskmaster-caddy/*.caddy`。复用容器已有的 `/data` 挂载（宿主 `./data` → `/data`），**不改 `docker-compose.yml`、不加挂载、不重建容器**。
+- 文件内是两个独立主机名站点（**不能在这里再写 `eating-shits.dynv6.net`**，Caddy 会因 `ambiguous site definition` 拒绝）：
+  - `taskmaster.eating-shits.dynv6.net` → `http://127.0.0.1:18081`（网关，负责登录页静态资源与 `/v1` 令牌校验）。
+  - `pocketid.eating-shits.dynv6.net` → `http://127.0.0.1:14111`（Pocket ID），注册相关路径（`/signup*`、`/st/*`、`/settings/account`、`/api/webauthn/register*`、`/api/webauthn/reauthenticate`、`/api/webauthn/credentials*`、`/api/signup*`）及管理后台（`/settings/admin*`、`/api/admin*`）受与 `/auth/admin` 相同的 `remote_ip` 内网白名单保护，公网返回 `404`；登录路径公网开放。详见 `docs/POCKET_ID.md` §2.1 与 §6。
+- nftables **不需要改动**（公网只访问 Caddy 已在监听的 80/443，Pocket ID 和网关只监听 `127.0.0.1`）。
+- 一旦上述一次性目录与 `import` 行就位，后续 `fatty` **无需 root** 就能改 `.caddy` 并用 `reload-caddy-import.sh`（admin API `127.0.0.1:2019` `/adapt`+`/load`，自动备份旧 JSON 配置）重载；回滚用 `rollback-caddy-pocketid.sh`（把 `taskmaster.caddy` 改名移出 `*.caddy` 通配再重载，主 Caddyfile 完全不动；通配匹配 0 个文件是合法的）。
+- 当前系统 `Caddyfile` 尚未写入这行 `import`（`root:root`，`fatty` 无写权限且 `sudo` 需密码），系统 Caddy 目前仍只跑 Memos。
 
 ### 2.3 Pocket ID 与 passkey（替代旧的 Bearer token + 二维码配对）
 

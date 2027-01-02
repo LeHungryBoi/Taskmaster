@@ -47,7 +47,7 @@ LM Studio on Windows GPU box (bound 0.0.0.0:1234, API key required; model granit
 - Public domain: `eating-shits.dynv6.net` — registered free at **dynv6.com**, AAAA-only, maintained by `ddns-go` Docker container (`~/data/ddns-go`) on cuteboi.
 - `ddns-go` keeps the root zone `eating-shits.dynv6.net` updated; additional subdomains (like `pocketid.eating-shits.dynv6.net` for Pocket ID, since Pocket ID `APP_URL` cannot contain a path) can be added in dynv6 panel under **Records → Add Record** (CNAME to `eating-shits.dynv6.net` follows prefix updates automatically).
 - System Caddy runs as Docker container `caddy` with `network_mode: host`, mounting `~/data/caddy/Caddyfile` (container path `/etc/caddy/Caddyfile`, read-only) and `./data:/data`. Active Caddyfile currently contains **only Memos** (`reverse_proxy 127.0.0.1:5230` plus `/auth/admin` ACL) — untouched by tonight's Pocket ID work.
-- To expose Taskmaster at `https://eating-shits.dynv6.net/taskmaster/` (and Pocket ID at its own HTTPS hostname), follow `docs/POCKET_ID.md` §6 (backed-up Caddyfile change + `caddy validate` + `reload`, never container restart, never touching Memos routes).
+- Taskmaster and Pocket ID are exposed via a standalone file `caddy/taskmaster.caddy` (`taskmaster.eating-shits.dynv6.net` → gateway `18081`, `pocketid.eating-shits.dynv6.net` → Pocket ID `14111` with LAN-only registration ACL), imported by one top-level line `import /data/taskmaster-caddy/*.caddy` in main Caddyfile — never editing Memos routes, never changing docker-compose mounts, never touching nftables, never restarting the Caddy container. Full steps in `docs/POCKET_ID.md` §6.
 
 ## CrowdSec `401` brute-force ban interaction (important)
 

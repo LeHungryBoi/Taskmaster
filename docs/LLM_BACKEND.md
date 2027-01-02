@@ -32,7 +32,7 @@ To switch back to strict loopback (`127.0.0.1`) use `"$LMS" server start --port 
 
 ## OpenAI-compatible API contract
 
-Base URL: `<base>/v1` (on the Windows box `http://127.0.0.1:1234/v1`; remote clients use `https://eating-shits.dynv6.net/taskmaster/v1`).
+Base URL: `<base>/v1` (on the Windows box `http://127.0.0.1:1234/v1`; from cuteboi `http://8G.local:1234/v1`; public browser clients use `https://taskmaster.eating-shits.dynv6.net/v1` via the gateway after Caddy `import` is enabled).
 
 - `GET /v1/models` — health/model check.
 - `POST /v1/chat/completions` — chat and tool calling. Standard OpenAI request fields: `model`, `messages`, `tools`, `tool_choice` (`"auto"`), `temperature`, optional `stream: true`.
