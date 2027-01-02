@@ -128,6 +128,21 @@ export async function provisionPocketId(opts, fetchImpl = fetch) {
   }
   await api("PUT", `/api/admin/clients/${client.id}/allowed-user-groups`, { userGroupIds: [group.id] });
 
+  // 3.5 Defense in depth: disable public self-signup in Pocket ID itself.
+  // Passkey registration from public internet is additionally blocked by Caddy's LAN-only ACL.
+  const cfgRaw = await api("GET", "/api/admin/application-configuration");
+  const cfgItems = Array.isArray(cfgRaw) ? cfgRaw : Array.isArray(cfgRaw?.items) ? cfgRaw.items : [];
+  if (cfgItems.length) {
+    const cfgBody = {};
+    for (const item of cfgItems) {
+      if (item && item.key) cfgBody[item.key] = item.value;
+    }
+    if (cfgBody.allowUserSignups !== "disabled") {
+      cfgBody.allowUserSignups = "disabled";
+      await api("PUT", "/api/admin/application-configuration", cfgBody);
+    }
+  }
+
   // 4. One-time login link (to bootstrap passkey enrollment without password)
   let loginUrl = "";
   if (opts.createLoginLink !== false) {

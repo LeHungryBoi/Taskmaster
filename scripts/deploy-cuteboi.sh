@@ -8,20 +8,30 @@
 #
 #   sudo bash deploy-cuteboi.sh
 #     Root deploy mode. Syncs code into the user's ~/data/taskmaster, restarts user services
-#     as that user, backs up Caddyfile into ~/data/taskmaster/backups/<date-purpose>/, replaces
-#     the idempotent '# BEGIN TASKMASTER WEB' block so /taskmaster/* reverse-proxies to the
-#     gateway on 127.0.0.1:18081 (never static file_server bypass), validates & reloads Caddy,
-#     and automatically restores the backup if validation/reload fails.
+#     as that user, backs up Caddyfile into ~/data/taskmaster/backups/<date-purpose>/, replaces:
+#       - the '# BEGIN TASKMASTER WEB' block so /taskmaster/* reverse-proxies to the gateway
+#         on 127.0.0.1:18081 (never static file_server bypass), and
+#       - the top-level '# BEGIN POCKETID SITE' block (POCKET_ID_DOMAIN, default
+#         pocketid.eating-shits.dynv6.net) reverse-proxying to Pocket ID on 127.0.0.1:14111
+#         with local-only passkey registration / passkey management / admin paths using
+#         the exact same remote_ip ACL as /auth/admin (public internet gets 404 there).
+#     Validates & reloads Caddy, and automatically restores the backup if validation/reload fails.
 #
 # Safety:
 #   - Never modifies nftables / firewall rules, never restarts the Caddy container, never touches Memos routes.
 #   - Never writes or changes LMSTUDIO_API_KEY or ENCRYPTION_KEY in .env (use setup-pocket-id.mjs for client config).
-#   - --print-caddy-block prints the Caddy block and exits without touching any file.
+#   - --print-caddy-block prints the Taskmaster inner block and exits without touching any file.
+#   - --print-pocketid-block prints the Pocket ID site block and exits without touching any file.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+
+POCKET_ID_DOMAIN="${POCKET_ID_DOMAIN:-pocketid.eating-shits.dynv6.net}"
+POCKET_ID_UPSTREAM="${POCKET_ID_UPSTREAM:-http://127.0.0.1:14111}"
+# Keep identical to the /auth/admin remote_ip allowlist in cuteboi's Caddyfile.
+PID_LOCAL_RANGES="${PID_LOCAL_RANGES:-127.0.0.0/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fe80::/10 fd7a:115c:a1e0::/48 2408:8248:602:de00::/64}"
 
 print_caddy_block() {
   cat <<'EOF'
@@ -37,10 +47,44 @@ print_caddy_block() {
 EOF
 }
 
-if [ "${1:-}" = "--print-caddy-block" ]; then
-  print_caddy_block
-  exit 0
-fi
+print_pocketid_block() {
+  cat <<EOF
+# BEGIN POCKETID SITE
+${POCKET_ID_DOMAIN} {
+  encode gzip
+
+  # Passkey registration, passkey management, and Pocket ID admin console: LAN / loopback / Tailscale only
+  # (same remote_ip ACL as /auth/admin). Public internet clients get 404 on these paths and can only log in.
+  @pidLocalOnly path /signup /signup/* /st /st/* /settings/account /settings/admin /settings/admin/* /api/signup /api/signup/* /api/webauthn/register /api/webauthn/register/* /api/webauthn/reauthenticate /api/webauthn/credentials /api/webauthn/credentials/* /api/admin /api/admin/*
+
+  handle @pidLocalOnly {
+    @pidLocalAllowed remote_ip ${PID_LOCAL_RANGES}
+    handle @pidLocalAllowed {
+      reverse_proxy ${POCKET_ID_UPSTREAM}
+    }
+    handle {
+      respond 404
+    }
+  }
+
+  handle {
+    reverse_proxy ${POCKET_ID_UPSTREAM}
+  }
+}
+# END POCKETID SITE
+EOF
+}
+
+case "${1:-}" in
+  --print-caddy-block)
+    print_caddy_block
+    exit 0
+    ;;
+  --print-pocketid-block)
+    print_pocketid_block
+    exit 0
+    ;;
+esac
 
 USER_MODE=0
 if [ "${1:-}" = "--user" ]; then
@@ -84,7 +128,7 @@ for sub in web server; do
   fi
 done
 mkdir -p "$PROJECT_DIR/scripts"
-for f in deploy-cuteboi.sh pocketid-user-service.sh setup-pocket-id.mjs rollback-caddy-pocketid.sh; do
+for f in deploy-cuteboi.sh pocketid-user-service.sh setup-pocket-id.mjs rollback-caddy-pocketid.sh update-caddyfile.py; do
   if [ -f "$SCRIPT_DIR/$f" ] && [ "$(cd "$SCRIPT_DIR" && pwd -P)" != "$PROJECT_DIR/scripts" ]; then
     cp -a "$SCRIPT_DIR/$f" "$PROJECT_DIR/scripts/$f"
   fi
@@ -136,14 +180,20 @@ bash $PROJECT_DIR/scripts/pocketid-user-service.sh status
 # 仅同步代码并重启用户态服务（不碰系统 Caddy）
 bash $PROJECT_DIR/scripts/deploy-cuteboi.sh --user
 
-# 正式上线 Caddy（备份 Caddyfile、反代 /taskmaster/ 到网关、失败自动回滚）
+# 正式上线 Caddy（备份 Caddyfile、反代 /taskmaster/ 到网关、为 Pocket ID 配注册内网 ACL、失败自动回滚）
 sudo bash $PROJECT_DIR/scripts/deploy-cuteboi.sh
 
 # 回滚 Caddyfile（加 --stop-services 可同时停掉用户态服务）
 sudo bash $PROJECT_DIR/scripts/rollback-caddy-pocketid.sh --stop-services
 \`\`\`
 
-安全说明：未登录时网页不发起任何 /v1 请求（避免 CrowdSec 401 封禁）；LM Studio 的 API Key 只由网关注入，绝不下发浏览器。完整文档见仓库 \`docs/POCKET_ID.md\`。
+安全说明：
+- 网页未登录只渲染全屏登录页（#login-screen），聊天界面在 HTML 默认 hidden，登录成功才渲染，退出立即隐藏并清空聊天 DOM；未登录不发起任何 /v1 请求（避免 CrowdSec 401 封禁）。
+- LM Studio 的 API Key 只由网关注入，绝不下发浏览器；Pocket ID \`allowUserSignups=disabled\` 由 setup-pocket-id.mjs 强制保证。
+- 正式 Caddy 的 \`${POCKET_ID_DOMAIN}\` 站点块对 passkey 注册相关路径启用与 \`/auth/admin\` 相同的 \`remote_ip\` 内网白名单（\`@pidLocalAllowed\`）：公网访问 \`/signup*\`、\`/st/*\`、\`/settings/account\`、\`/api/webauthn/register*\`、\`/api/webauthn/reauthenticate\`、\`/api/webauthn/credentials*\`、\`/api/signup*\`、\`/settings/admin*\`、\`/api/admin*\` 一律返回 404；登录路径 \`/login\`、\`/authorize\`、\`/api/webauthn/login/*\`、\`/api/oidc/*\` 公网正常开放。
+- 在内网给新 passkey 注册的入口：用 setup-pocket-id.mjs 输出的 \`loginUrl\`（\`/lc/<code>\`）或在内网浏览器打开 \`https://${POCKET_ID_DOMAIN}/settings/account\`。可用环境变量 \`POCKET_ID_DOMAIN\` 覆盖默认子域名（默认 \`pocketid.eating-shits.dynv6.net\`）。
+
+完整文档见仓库 \`docs/POCKET_ID.md\`。
 EOF
 }
 
@@ -164,38 +214,13 @@ mkdir -p "$BK_DIR" "$PROJECT_DIR/run"
 cp -a "$CADDYFILE" "$BK_DIR/Caddyfile"
 echo "$BK_DIR/Caddyfile" > "$PROJECT_DIR/run/last-caddy-backup"
 
-python3 - "$CADDYFILE" <<'PYEOF'
-import sys
-
-path = sys.argv[1]
-with open(path, encoding="utf-8") as f:
-    text = f.read()
-
-start_marker = "  # BEGIN TASKMASTER WEB"
-end_marker = "  # END TASKMASTER WEB"
-block = """  # BEGIN TASKMASTER WEB
-  redir /taskmaster /taskmaster/
-
-  handle_path /taskmaster/* {
-    reverse_proxy http://127.0.0.1:18081 {
-      flush_interval -1
-    }
-  }
-  # END TASKMASTER WEB"""
-
-if start_marker in text and end_marker in text:
-    s = text.index(start_marker)
-    e = text.index(end_marker) + len(end_marker)
-    text = text[:s].rstrip() + "\n\n" + block + "\n\n" + text[e:].lstrip()
-else:
-    anchor = "  handle {\n    reverse_proxy 127.0.0.1:5230\n  }"
-    if anchor not in text:
-        sys.exit("ERROR: Memos handle anchor not found; Caddyfile untouched")
-    text = text.replace(anchor, block + "\n" + anchor, 1)
-
-with open(path, "w", encoding="utf-8") as f:
-    f.write(text)
-PYEOF
+print_caddy_block > "$BK_DIR/taskmaster-block.caddy"
+print_pocketid_block > "$BK_DIR/pocketid-site-block.caddy"
+if ! python3 "$PROJECT_DIR/scripts/update-caddyfile.py" "$CADDYFILE" "$BK_DIR/taskmaster-block.caddy" "$BK_DIR/pocketid-site-block.caddy"; then
+  echo "ERROR: Caddyfile merge failed before write; restoring backup just in case." >&2
+  cp -a "$BK_DIR/Caddyfile" "$CADDYFILE"
+  exit 1
+fi
 
 echo "4/4 Validating and reloading Caddy (auto-rollback on failure) ..."
 rollback_caddy() {
@@ -222,5 +247,6 @@ fi
 
 echo "Deploy + Caddy cutover complete."
 echo "Public URL: https://eating-shits.dynv6.net/taskmaster/"
+echo "Pocket ID site (registration local-only): https://$POCKET_ID_DOMAIN/ (LAN-only registration path: https://$POCKET_ID_DOMAIN/settings/account)"
 echo "Caddy backup: $BK_DIR/Caddyfile"
 echo "Rollback: sudo bash $PROJECT_DIR/scripts/rollback-caddy-pocketid.sh"

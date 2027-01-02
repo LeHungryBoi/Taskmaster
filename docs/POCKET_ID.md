@@ -44,7 +44,54 @@ Windows LM Studio (http://8G.local:1234/v1)
 - 页面是纯静态 SPA，拿 **Pocket ID Public Client（无 client secret，强制 PKCE S256）** 登录是官方为浏览器应用设计的标准方式（文档明确说明 Public 客户端用于 SPA、无需 secret、必用 PKCE）。
 - 不再需要 `#token=` 配对二维码、不再需要手贴 token；刷新令牌由 `web/app.js` 自动轮换（`offline_access` 让刷新令牌在 Pocket ID 会话过期后仍可用）。
 - 真正的权限把关在 `server/` 网关：浏览器传来的 Pocket ID token 会被严格检查，通过后由网关去调需要 API Key 的 LM Studio，**LM Studio 的 API Key 永远不会下发到浏览器**。
-- 不引入 oauth2-proxy / caddy-security 等额外组件；Caddy 只需做普通的反向代理。
+- 不引入 oauth2-proxy / caddy-security 等额外组件；Caddy 做反向代理 + 在内网 ACL 上把关 passkey 注册。
+
+### 2.1 全屏登录门与 passkey 注册内网限制（Caddy ACL）
+
+**1. 未登录只见全屏登录页**
+
+- `web/index.html` 静态 HTML 默认就显示全屏 `#login-screen`、给整个应用容器 `#app-shell` 加上 `hidden`，所以 JS 加载完成前也不会闪出聊天、输入框、设置按钮。
+- 未登录时 `updateAuthUi()` 会清空 `#chat` DOM、关掉 `#settings-dialog`，浏览器里只剩居中的登录卡片和「使用 Pocket ID 登录」按钮；登录回调换票成功后才隐藏登录页并渲染应用。退出登录、刷新令牌失败都会立即回到纯登录页。
+
+**2. passkey 注册走哪个 path？（path = 域名后面 `/...` 的那段 URL 路径）**
+
+passkey 注册发生在 **Pocket ID 自己的域名**上，不在 Taskmaster 的 `/taskmaster/` 路径下。Pocket ID 的页面路径由它固定提供（前端路由清单已核对），相关路径分两类：
+
+| 类型 | URL path | 作用 |
+|------|----------|------|
+| 注册页面（内网专属） | `/signup`、`/signup/add-passkey`、`/signup/setup`、`/signup/welcome`（即 `/signup` 和 `/signup/*`） | 注册/绑 passkey 的页面；用一次性登录码登录后也会跳到 `/signup/add-passkey` |
+| 邀请链接（内网专属） | `/st` 和 `/st/*`（如 `/st/<token>`） | 新用户注册邀请链接 |
+| 账户内添加 passkey 页（内网专属） | `/settings/account` | 已登录用户点「Add passkey」的页面 |
+| 注册/管理 API（内网专属，硬门槛） | `/api/webauthn/register` 和 `/api/webauthn/register/*`（`/start`、`/finish`）、`/api/webauthn/reauthenticate`、`/api/webauthn/credentials` 和 `/api/webauthn/credentials/*`、`/api/signup` 和 `/api/signup/*` | 真正创建凭证、sudo 确认、增删改 passkey 的后端接口 |
+| 管理后台（内网专属） | `/settings/admin` 和 `/settings/admin/*`、`/api/admin` 和 `/api/admin/*` | Pocket ID 管理员后台与接口（同样只允许内网） |
+| **登录路径（公网必须放行）** | `/login*`、`/authorize`、`/interaction*`、`/end-session`、`/api/webauthn/login/start`、`/api/webauthn/login/finish`、`/api/oidc/*`、`/.well-known/*`、`/api/application-assets/*` 等 | 公网用户登录、换 token、刷新 token 所需，**绝不封锁** |
+
+**3. Caddy 里的规则（与 `/auth/admin` 完全同款）**
+
+`deploy-cuteboi.sh`（root 模式）用 `scripts/update-caddyfile.py` 在 Caddyfile 顶层维护 `# BEGIN POCKETID SITE` … `# END POCKETID SITE` 块，默认域名 `pocketid.eating-shits.dynv6.net`（可用环境变量 `POCKET_ID_DOMAIN` 改）：
+
+```caddy
+@pidLocalOnly path /signup /signup/* /st /st/* /settings/account /settings/admin /settings/admin/* /api/signup /api/signup/* /api/webauthn/register /api/webauthn/register/* /api/webauthn/reauthenticate /api/webauthn/credentials /api/webauthn/credentials/* /api/admin /api/admin/*
+
+handle @pidLocalOnly {
+  @pidLocalAllowed remote_ip 127.0.0.0/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fe80::/10 fd7a:115c:a1e0::/48 2408:8248:602:de00::/64
+  handle @pidLocalAllowed {
+    reverse_proxy http://127.0.0.1:14111
+  }
+  handle {
+    respond 404
+  }
+}
+
+handle {
+  reverse_proxy http://127.0.0.1:14111
+}
+```
+
+- 内网白名单网段**逐字取自现有 `/auth/admin` 的 `@adminAllowed`**（回环、RFC1918 内网、Tailscale `100.64.0.0/10`、链路本地及既有 IPv6 段），未命中一律 `404`（不暴露接口是否存在，而不是 401/403），与 `/auth/admin` 策略一致。
+- Caddy 没有配 `trusted_proxies` 时，`remote_ip` 只看真实 TCP 对端 IP，客户端伪造 `X-Forwarded-For` / `X-Real-IP` **无效**（已用真实 Caddy 二进制实测验证）。
+- 双重保险：`scripts/setup-pocket-id.mjs` 每次运行都会确保 Pocket ID 自身的 `allowUserSignups` 为 `"disabled"`（当前实例实测本来就是 `disabled`）。
+- **效果**：公网用户访问 Taskmaster → 只有登录页 → 点登录去 Pocket ID 做 passkey 验证 → 回来正常使用；公网用户手动敲 `/signup/add-passkey`、`/settings/account`、邀请链接或直接调注册 API 全部得到 404。从内网（家里 Wi-Fi / LAN）则可以正常打开这些注册路径绑定新 passkey。
 
 ## 3. Pocket ID 里自动建了什么（`scripts/setup-pocket-id.mjs`）
 
@@ -57,7 +104,8 @@ Windows LM Studio (http://8G.local:1234/v1)
    - `Client type`: **Public**（`isPublic: true`），`pkceEnabled: true`，`skipConsent: true`（不反复弹授权同意页）
    - `isGroupRestricted: true` + 允许组 = `taskmaster-users`
    - `callbackURLs` / `logoutCallbackURLs`：脚本按参数精确注册（**必须与浏览器地址完全相等，包括末尾斜杠**）
-4. 把非敏感配置写进 `~/data/taskmaster/.env`（保留原有 `LMSTUDIO_API_KEY` 不变，权限保持 `0600`）：
+4. 强制 `allowUserSignups = "disabled"`（若当前不是 `disabled` 则通过 `GET` + `PUT /api/admin/application-configuration` 幂等改回 `disabled`；当前 cuteboi 实例本来就是 `disabled`），关闭 Pocket ID 自身的公开自助注册。
+5. 把非敏感配置写进 `~/data/taskmaster/.env`（保留原有 `LMSTUDIO_API_KEY` 不变，权限保持 `0600`）：
    - `POCKET_ID_ISSUER`、`POCKET_ID_CLIENT_ID`、`POCKET_ID_INTERNAL_URL`、`LMSTUDIO_BASE_URL`。
 
 ### 网关验证 access token 的 7 条规则（`server/jwt-verifier.js`）
@@ -125,67 +173,68 @@ ssh -N \
 
 > 注意：通过 SSH 转发的 `http://localhost:...` 只适合测试/临时自用。passkey 与主机名绑定——今晚测试环境的主机名是 `localhost`；正式上线换到正式域名后，passkey 需要在正式域名下重新注册一次（Pocket ID 原生按域名隔离 passkey，这是浏览器 WebAuthn 规范决定的）。
 
-## 6. 明天正式上线（公网 HTTPS，手机直接打开）
+## 6. 正式上线（公网 HTTPS，手机直接打开，注册仅限内网）
 
-正式对外需要两个步骤：**给 Pocket ID 一个独立 HTTPS 主机名**（不能放在子路径下），**让 Caddy 把 `/taskmaster/` 反代到网关**（不再用 `file_server` 直接出网页，所有请求都必须经过网关验 token）。
+正式对外需要：**给 Pocket ID 一个独立 HTTPS 主机名**（`APP_URL` 不能带路径），以及 **Caddy 把 `/taskmaster/` 反代到网关、把 Pocket ID 域名反代到 Pocket ID 并加上内网注册 ACL**。这两件事都由 `sudo bash ~/data/taskmaster/scripts/deploy-cuteboi.sh` 一次完成。
 
-### 第一步：dynv6 子域名（`eating-shits.dynv6.net` 是在 dynv6.com 的免费 zone）
+### 第一步：dynv6 子域名解析
 
 1. 登录 `https://dynv6.com` → 打开 zone `eating-shits.dynv6.net` → **Records** → **Add Record**：
-   - **Name** 填 `pocketid`（最终就是 `pocketid.eating-shits.dynv6.net`）
-   - 类型建议 **CNAME**，目标填 `eating-shits.dynv6.net`（或 AAAA 填 cuteboi 当前 IPv6；CNAME 跟根域名走，IPv6 前缀变化时不用单独改子域名）。
+   - **Name** 填 `pocketid`（最终就是 `pocketid.eating-shits.dynv6.net`；想换别的名字可在部署时用 `POCKET_ID_DOMAIN=xxx` 覆盖）
+   - 类型建议 **CNAME**，目标填 `eating-shits.dynv6.net`（CNAME 跟根域名走，IPv6 前缀变化时由 ddns-go 自动同步，不用单独改子域名）。
 2. 等解析生效（`Resolve-DnsName pocketid.eating-shits.dynv6.net -Type AAAA` 能查到 IPv6）。
-3. Pocket ID 的 `APP_URL` 不能带路径（必须整台 host 给它），所以单独给它 `pocketid.eating-shits.dynv6.net`；Taskmaster 可以继续留在 `https://eating-shits.dynv6.net/taskmaster/`，回调地址 `https://eating-shits.dynv6.net/taskmaster/` 带路径完全合法。
-4. **给 Pocket ID 加 HTTPS site 块**需要改系统 Caddy（需要 sudo）：在 `eating-shits.dynv6.net { ... }` **同级**加一个独立块：
-   ```caddy
-   pocketid.eating-shits.dynv6.net {
-     reverse_proxy 127.0.0.1:14111
-   }
-   ```
-   （Caddy 会自动向 Let's Encrypt 申请证书；前提：DNS 已指向 cuteboi、UDP/TCP 80/443 公网可达，这些 cuteboi 已经满足。改之前务必先备份 Caddyfile：`cp -a ~/data/caddy/Caddyfile ~/data/taskmaster/backups/$(date +%F)-before-pid-host-Caddyfile`，改后 `sudo docker exec caddy caddy validate --config /etc/caddy/Caddyfile` 再 `reload`。）
-5. 改 Pocket ID 的 `pocket-id/pocket-id.env`：`APP_URL=https://pocketid.eating-shits.dynv6.net`，然后用用户态脚本重启 Pocket ID（不需要 sudo）：
-   ```bash
-   bash ~/data/taskmaster/scripts/pocketid-user-service.sh restart pocket-id
-   ```
-   然后重新跑 `setup-pocket-id.mjs` 把 `POCKET_ID_ISSUER`、正式回调地址写入 `.env` 并绑定客户端：
-   ```bash
-   cd ~/data/taskmaster
-   STATIC_KEY=$(grep '^STATIC_API_KEY=' pocket-id/pocket-id.env | head -1 | sed 's/^STATIC_API_KEY=//')
-   POCKET_ID_URL=http://127.0.0.1:14111 \
-   POCKET_ID_PUBLIC_URL=https://pocketid.eating-shits.dynv6.net \
-   POCKET_ID_INTERNAL_URL=http://127.0.0.1:14111 \
-   TASKMASTER_CALLBACK_URL=https://eating-shits.dynv6.net/taskmaster/ \
-   LMSTUDIO_BASE_URL=http://8G.local:1234/v1 \
-   POCKET_ID_API_KEY="$STATIC_KEY" \
-   ENV_FILE=$HOME/data/taskmaster/.env \
-   node scripts/setup-pocket-id.mjs
-   bash scripts/pocketid-user-service.sh restart gateway
-   ```
-   输出里的 `loginUrl` 就是你在正式域名下注册 passkey 的一次性登录入口，用浏览器打开完成注册即可。
 
-### 第二步：把 Taskmaster `/taskmaster/` 切到网关（一条命令，自动备份/回滚）
+### 第二步：一条 sudo 命令写入 Caddy（自动备份、校验、失败自动回滚）
 
 ```bash
 sudo bash ~/data/taskmaster/scripts/deploy-cuteboi.sh
 ```
 
-它做的事（**只动 `~/data/taskmaster/` 和 Caddyfile 的 Taskmaster 块，绝不碰防火墙/nftables，不重启容器，不动 Memos**）：
+它做的事（**只动 `~/data/taskmaster/` 和 Caddyfile 的两个标记块，绝不碰防火墙/nftables，不重启容器，不动 Memos 和原有 `/auth/admin` 块**）：
 
 1. 把 `web/`、`server/`、`scripts/` 同步到 `~/data/taskmaster/`，以 `fatty` 用户重启用户态 Pocket ID + 网关并确认 `/healthz` 健康（网关不健康直接停止，不碰 Caddy）。
-2. 按日期+用途建备份目录：`~/data/taskmaster/backups/<时间戳>-caddy-taskmaster-deploy/Caddyfile`，并把路径记到 `run/last-caddy-backup`。
-3. 幂等替换 Caddyfile 中 `# BEGIN TASKMASTER WEB` … `# END TASKMASTER WEB` 块为：
-   ```caddy
-   redir /taskmaster /taskmaster/
-   handle_path /taskmaster/* {
-     reverse_proxy http://127.0.0.1:18081 {
-       flush_interval -1
+2. 按日期+用途建备份目录：`~/data/taskmaster/backups/<时间戳>-caddy-taskmaster-deploy/Caddyfile`，并把路径记到 `run/last-caddy-backup`；同时把本次生成的两个块文本存进同一备份目录方便审计。
+3. 调用 `scripts/update-caddyfile.py` 幂等写入两块：
+   - `eating-shits.dynv6.net` 内的 `# BEGIN TASKMASTER WEB` … `# END TASKMASTER WEB`（插在 Memos 兜底 `handle` 之前）：
+     ```caddy
+     redir /taskmaster /taskmaster/
+     handle_path /taskmaster/* {
+       reverse_proxy http://127.0.0.1:18081 {
+         flush_interval -1
+       }
      }
-   }
-   ```
-   （Memos 的 `handle { reverse_proxy 127.0.0.1:5230 }` 和 `/auth/admin` ACL 原封不动。）
-4. 先 `caddy validate`，通过后才 `caddy reload`，再探测本机 HTTP 端口确认 Caddy 活着；**任何一步失败都会自动把刚才的备份 Caddyfile 复制回去并 reload 还原**。
+     ```
+   - 顶层 `# BEGIN POCKETID SITE` … `# END POCKETID SITE`：`pocketid.eating-shits.dynv6.net { ... }`，反代到 `http://127.0.0.1:14111`，并带 §2.1 所述的 `@pidLocalOnly` + `@pidLocalAllowed remote_ip` 内网 ACL（公网访问注册/管理路径一律 `404`）。
+4. 先 `caddy validate`，通过后才 `caddy reload`，再探测本机 HTTP `/taskmaster/` 确认 Caddy 正常响应；**任何一步失败都会自动把刚才的备份 Caddyfile 复制回去并 reload 还原**。Caddy 会在首次 HTTPS 访问时自动为 `pocketid.eating-shits.dynv6.net` 向 Let's Encrypt 签发证书（DNS 已指向、80/443 可达即可）。
 
-手机打开 `https://eating-shits.dynv6.net/taskmaster/` 即可看到「使用 Pocket ID 登录」，登录后直接调 `http://8G.local:1234` 的模型。
+验证 Caddy 已生效：在局域网浏览器或 curl 打开 `https://pocketid.eating-shits.dynv6.net/healthz` 应返回 `204`。
+
+### 第三步：把 Pocket ID `APP_URL` 切到正式域名并注册客户端回调
+
+```bash
+cd ~/data/taskmaster
+sed -i 's|^APP_URL=.*|APP_URL=https://pocketid.eating-shits.dynv6.net|' pocket-id/pocket-id.env
+bash scripts/pocketid-user-service.sh restart pocket-id
+sleep 2
+STATIC_KEY=$(grep '^STATIC_API_KEY=' pocket-id/pocket-id.env | head -1 | sed 's/^STATIC_API_KEY=//')
+POCKET_ID_URL=http://127.0.0.1:14111 \
+POCKET_ID_PUBLIC_URL=https://pocketid.eating-shits.dynv6.net \
+POCKET_ID_INTERNAL_URL=http://127.0.0.1:14111 \
+TASKMASTER_CALLBACK_URL=https://eating-shits.dynv6.net/taskmaster/ \
+TASKMASTER_EXTRA_CALLBACK_URLS=http://localhost:18081/ \
+LMSTUDIO_BASE_URL=http://8G.local:1234/v1 \
+POCKET_ID_API_KEY="$STATIC_KEY" \
+ENV_FILE=$HOME/data/taskmaster/.env \
+node scripts/setup-pocket-id.mjs
+bash scripts/pocketid-user-service.sh restart gateway
+```
+
+### 第四步：在内网给正式域名注册 passkey（公网无法注册）
+
+- 上面 `setup-pocket-id.mjs` 输出的 `loginUrl`（形如 `https://pocketid.eating-shits.dynv6.net/lc/<code>`）就是一次性登录入口。**在连着家里局域网（LAN）的浏览器**里打开它 → 确认登录 → 跳到 `/signup/add-passkey` 绑定正式域名下的 passkey。
+- 以后在内网追加/管理 passkey 的固定入口是：`https://pocketid.eating-shits.dynv6.net/settings/account`（点 **Add passkey**）；在内网重新运行 `setup-pocket-id.mjs`（`createLoginLink` 默认开启）也能再拿一次性链接。
+- **手机在外面（蜂窝数据/公网 IP）**：打开 `https://eating-shits.dynv6.net/taskmaster/` 只会看到全屏登录页 → 点登录用已注册的 passkey 验证即可正常聊天；手机或外部脚本直接访问 `/signup*`、`/settings/account` 或注册 API 都会得到 Caddy 的 `404`。
+- **内网 ACL 的一个注意点**：`@pidLocalAllowed` 的网段逐字复用了现有 `/auth/admin` 的白名单（含 IPv4 `192.168.0.0/16` 等，以及一条写死的 IPv6 段 `2408:8248:602:de00::/64`）。因为 `pocketid` 子域名是 AAAA/IPv6 访问，如果你在家用 IPv6 打开注册页拿到 `404`，多半是家里当前公网 IPv6 前缀不在那条写死的 `/64` 里——内网访问请确认来源 IP 命中白名单，或运行部署时用 `PID_LOCAL_RANGES` 环境变量把当前 IPv6 前缀加进去（例如 `sudo PID_LOCAL_RANGES="127.0.0.0/8 ::1 192.168.0.0/16 ...你的IPv6前缀/64" bash .../deploy-cuteboi.sh`）。
 
 ### 回滚 Caddy（一键恢复原配置）
 
@@ -241,6 +290,10 @@ sudo bash ~/data/taskmaster/scripts/rollback-caddy-pocketid.sh ~/data/taskmaster
 | 用户真实 Firefox（通过 Firefox MCP）：打开 `http://localhost:18081/` → 未登录显示登录横幅、状态 `未登录` → 点击「使用 Pocket ID 登录」→ 正确跳到 Pocket ID 的「Sign in to Taskmaster Web / Sign in with passkey」页面 | Firefox MCP `new_page` / `evaluate_script` | PASS（已在 Firefox 标签页停留登录页，明早可直接点 passkey 按钮体验） |
 | `deploy-cuteboi.sh --user` 用户模式幂等部署与进程重启 | cuteboi 上 `bash ~/data/taskmaster/scripts/deploy-cuteboi.sh --user` | PASS（脚本位于 `~/data/taskmaster/scripts` 原地运行也能正确处理，重启后 Pocket ID 数据与客户端 ID 保留） |
 | Caddy 块替换幂等性与脚本语法检查 | `bash -n` + Python 幂等断言 | PASS |
+| 全屏登录门 + 退出回登录页 E2E（在 cuteboi 部署上真实 passkey） | `node scripts/e2e_pocketid_chrome.mjs .local/e2e-cuteboi.json`（增强断言后） | PASS：未登录仅 `#login-screen` 可见、输入框/设置 `getClientRects().length===0`、`#chat` 为空、0 次 `/v1` 请求 → passkey 登录后 `#app-shell` 显示且 `在线 · granite-tiny` → 10 骰子工具调用正确 → 退出后立即回到纯登录页且 token 清除；另存登录页截图 `-login.png` |
+| 注册路径内网 ACL 与 `update-caddyfile.py` 离线测试 | `python scripts/test_caddy_acl.py` | PASS：所有注册/邀请/账户添加 passkey/管理路径均匹配 `@pidLocalOnly`；所有登录/OIDC/JWKS 路径均不匹配；`remote_ip` 与 `/auth/admin` 逐字一致；合并幂等、缺锚点不改文件 |
+| **真实 Caddy 二进制运行时测试**（Caddy v2.11.9 官方 Windows 二进制反代到 cuteboi Pocket ID） | 本地临时启动两组 Caddy（内网白名单含 `127.0.0.1` vs 仅 `203.0.113.7/32` 模拟公网来源） | PASS：① 精确生产块合并后的 Caddyfile 通过 `caddy validate`；② 内网来源 `/login`、`/api/webauthn/login/start`、`/signup/add-passkey`、`/st/*`、`/api/webauthn/register/start` 全部到达 Pocket ID（非 404）；③ 模拟公网来源所有注册/账户/管理路径（GET/POST）均返回 Caddy 空 body `404`，伪造 `X-Forwarded-For: 127.0.0.1` 仍为 `404`，而 `/login`（200）、`/api/webauthn/login/start`（200 challenge）、`/api/webauthn/login/finish`（400 到达后端）、`/.well-known/openid-configuration`（200）全部正常 |
+| `setup-pocket-id.mjs` 强制 `allowUserSignups=disabled` | 对运行中的 Pocket ID `GET` + `PUT /api/admin/application-configuration` | PASS（返回 200，值保持 `disabled`） |
 
 ## 9. 已知限制与安全提醒
 

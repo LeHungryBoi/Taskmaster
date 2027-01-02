@@ -173,15 +173,34 @@ async function main() {
     const meAfterClear = await evalJs(`fetch(${JSON.stringify(cfg.pocketIdOrigin + "/api/users/me")}, { credentials: "include" }).then(r => r.status).catch(() => 0)`);
     if (meAfterClear !== 401) throw new Error("Expected 401 after clearing cookies, got " + meAfterClear);
 
-    // --- Step 3: open Taskmaster logged out ---
+    // --- Step 3: open Taskmaster logged out -> ONLY login screen is visible ---
     await c.send("Page.navigate", { url: cfg.appUrl });
     await sleep(2500);
-    const initialUi = await evalJs(`({
-      bannerVisible: !document.getElementById('login-banner').hidden,
-      pill: document.getElementById('status-pill').textContent,
-      tokenInStorage: Boolean(localStorage.getItem('taskmaster.oidc.v1')),
-    })`);
-    assertCond(initialUi.bannerVisible && initialUi.pill.includes("未登录") && !initialUi.tokenInStorage, "Initial logged-out UI state: " + JSON.stringify(initialUi));
+    const initialUi = await evalJs(`(() => {
+      const login = document.getElementById('login-screen');
+      const shell = document.getElementById('app-shell');
+      return {
+        loginVisible: !login.hidden && login.getClientRects().length > 0,
+        shellHidden: shell.hidden,
+        chatEmpty: document.getElementById('chat').childElementCount === 0,
+        inputInvisible: document.getElementById('input').getClientRects().length === 0,
+        settingsInvisible: document.getElementById('btn-settings').getClientRects().length === 0,
+        dialogClosed: !document.getElementById('settings-dialog').open,
+        pill: document.getElementById('status-pill').textContent,
+        tokenInStorage: Boolean(localStorage.getItem('taskmaster.oidc.v1')),
+      };
+    })()`);
+    assertCond(
+      initialUi.loginVisible && initialUi.shellHidden && initialUi.chatEmpty &&
+      initialUi.inputInvisible && initialUi.settingsInvisible && initialUi.dialogClosed &&
+      initialUi.pill.includes("未登录") && !initialUi.tokenInStorage,
+      "Logged-out state must show ONLY the login screen: " + JSON.stringify(initialUi)
+    );
+    console.log("PASS: Logged out shows ONLY full-screen login (no chat/input/settings in layout):", JSON.stringify(initialUi));
+    const loginShot = await c.send("Page.captureScreenshot", { format: "png" });
+    const loginPngPath = outPng.replace(/\.png$/i, "") + "-login.png";
+    fs.writeFileSync(loginPngPath, Buffer.from(loginShot.data, "base64"));
+    console.log("Login-only screenshot saved:", loginPngPath);
 
     const countApiRequests = () => c.events.filter((e) => e.method === "Network.requestWillBeSent" && new URL(e.params.request.url).pathname.includes("/v1/")).length;
     const apiReqBefore = countApiRequests();
@@ -189,7 +208,7 @@ async function main() {
     assertCond(countApiRequests() === apiReqBefore, "Must not make any /v1/ requests while logged out (CrowdSec safety)");
 
     // --- Step 4: click login, then sign in on Pocket ID with passkey ---
-    await evalJs(`document.getElementById('btn-login-banner').click()`);
+    await evalJs(`document.getElementById('btn-login').click()`);
     for (let i = 0; i < 40; i++) {
       await sleep(300);
       if ((await evalJs("location.href")).startsWith(cfg.pocketIdOrigin)) break;
@@ -214,15 +233,21 @@ async function main() {
     let statusText = "";
     for (let i = 0; i < 60; i++) {
       await sleep(500);
-      const s = await evalJs(`({ url: location.href, pill: document.getElementById('status-pill')?.textContent || '', hasTok: Boolean(localStorage.getItem('taskmaster.oidc.v1')), bannerHidden: document.getElementById('login-banner')?.hidden })`);
+      const s = await evalJs(`({
+        url: location.href,
+        pill: document.getElementById('status-pill')?.textContent || '',
+        hasTok: Boolean(localStorage.getItem('taskmaster.oidc.v1')),
+        loginHidden: document.getElementById('login-screen')?.hidden,
+        appVisible: !document.getElementById('app-shell')?.hidden && document.getElementById('input')?.getClientRects().length > 0,
+      })`);
       if (i % 6 === 0) console.log("poll status:", JSON.stringify(s));
       statusText = s.pill;
-      if (s.url.startsWith(new URL(cfg.appUrl).origin) && s.hasTok && s.bannerHidden && s.pill.includes("在线")) break;
+      if (s.url.startsWith(new URL(cfg.appUrl).origin) && s.hasTok && s.loginHidden && s.appVisible && s.pill.includes("在线")) break;
     }
     if (!statusText.includes("在线")) {
       throw new Error("Did not reach online status after passkey login; last pill=" + statusText + " url=" + (await evalJs("location.href")) + " body=" + (await evalJs("document.body.innerText.slice(0,600)")));
     }
-    console.log("PASS: Passkey login to Taskmaster succeeded, pill =", statusText);
+    console.log("PASS: Passkey login reveals full app UI and connects, pill =", statusText);
 
     // --- Step 6: roll 10 dice via chat UI ---
     await evalJs(`document.querySelector('.chip[data-prompt*="10个骰子"]').click()`);
@@ -246,6 +271,31 @@ async function main() {
     const shot = await c.send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(outPng, Buffer.from(shot.data, "base64"));
     console.log("Screenshot saved:", outPng);
+
+    // --- Step 7: logout returns immediately to login-only screen (no app UI or chat DOM) ---
+    await evalJs(`document.getElementById('btn-logout').click()`);
+    let afterLogout = null;
+    for (let i = 0; i < 20; i++) {
+      await sleep(400);
+      afterLogout = await evalJs(`(() => {
+        const login = document.getElementById('login-screen');
+        const shell = document.getElementById('app-shell');
+        return {
+          loginVisible: !login.hidden && login.getClientRects().length > 0,
+          shellHidden: shell.hidden,
+          chatEmpty: document.getElementById('chat').childElementCount === 0,
+          inputInvisible: document.getElementById('input').getClientRects().length === 0,
+          tokenInStorage: Boolean(localStorage.getItem('taskmaster.oidc.v1')),
+        };
+      })()`);
+      if (afterLogout.loginVisible && afterLogout.shellHidden && afterLogout.chatEmpty && afterLogout.inputInvisible && !afterLogout.tokenInStorage) break;
+    }
+    assertCond(
+      afterLogout && afterLogout.loginVisible && afterLogout.shellHidden && afterLogout.chatEmpty && afterLogout.inputInvisible && !afterLogout.tokenInStorage,
+      "Logout must return to login-only screen: " + JSON.stringify(afterLogout)
+    );
+    console.log("PASS: Logout hides app UI immediately and restores login-only screen.");
+
     console.log("E2E PASS: Pocket ID passkey + Taskmaster web app + LM Studio verified.");
   } finally {
     if (ephemeralUserId && cfg.adminApiKey) {

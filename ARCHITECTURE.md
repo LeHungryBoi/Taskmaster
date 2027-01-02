@@ -6,7 +6,7 @@
 
 | Task area | Read first | Code / assets |
 |-----------|------------|---------------|
-| Pocket ID passkey login, token-verifying gateway, deployment & rollback | `docs/POCKET_ID.md` | `web/auth.js`, `server/`, `scripts/setup-pocket-id.mjs`, `scripts/pocketid-user-service.sh`, `scripts/deploy-cuteboi.sh`, `scripts/rollback-caddy-pocketid.sh` |
+| Pocket ID passkey login, token-verifying gateway, deployment & rollback | `docs/POCKET_ID.md` | `web/auth.js`, `server/`, `scripts/setup-pocket-id.mjs`, `scripts/pocketid-user-service.sh`, `scripts/deploy-cuteboi.sh`, `scripts/update-caddyfile.py`, `scripts/rollback-caddy-pocketid.sh` |
 | Web chat client (UI, dice cards, browser tool loop) | `docs/WEB_APP.md` | `web/` (`index.html`, `styles.css`, `app.js`, `auth.js`, `llm.js`, `tools.js`) |
 | Taskmaster spec / whiteboard | root `SPEC.md` | — |
 | LAN discovery (mDNS `8G.local` from cuteboi → Windows) | `docs/POCKET_ID.md`, `docs/NETWORKING.md` | `LMSTUDIO_BASE_URL=http://8G.local:1234/v1` on cuteboi |
@@ -25,14 +25,14 @@ Taskmaster is an AI chatbot with code-implemented tool calling (starting with `r
 - **Token-verifying gateway:** `server/` is a zero-dependency Node (≥20) HTTP service that verifies Pocket ID access tokens against Pocket ID JWKS and injects `LMSTUDIO_API_KEY` server-side when proxying allowed `/v1/*` calls to LM Studio. It also serves the static `web/` files and `GET /api/auth-config`. Nothing secret is ever sent to browser JavaScript.
 - **Model backend (running):** `Huihui-granite-4.0-h-tiny-abliterated-i1` loaded in LM Studio on the Windows GPU box with identifier `granite-tiny`, bound to `0.0.0.0:1234` with LM Studio API-key enforcement enabled (`LMSTUDIO_API_KEY` required).
 - **cuteboi → Windows transport (active):** cuteboi resolves Windows via LAN **mDNS hostname `8G.local`** (`libnss-mdns` + `avahi-daemon` already present on cuteboi) and calls `http://8G.local:1234/v1` with `LMSTUDIO_API_KEY`. No hardcoded Windows LAN IP and no Tailscale. The old outbound SSH reverse tunnel (`127.0.0.1:18080`) is **not currently running** and `TaskmasterReverseTunnel` is not registered; `scripts/taskmaster-tunnel.ps1` remains as an optional fallback.
-- **Deployment state on cuteboi:** user-space **Pocket ID v3.6.0 binary** and **gateway** run as user `fatty` inside `~/data/taskmaster/` (loopback `127.0.0.1:14111` and `127.0.0.1:18081`, managed by `scripts/pocketid-user-service.sh`). System Caddy (`eating-shits.dynv6.net` on ports 80/443) is **unchanged** and still serves Memos only. The cutover command `sudo bash ~/data/taskmaster/scripts/deploy-cuteboi.sh` (backs up Caddyfile, reverse-proxies `/taskmaster/*` to gateway, validates/reloads with auto-rollback) is prepared and ready to run manually.
+- **Deployment state on cuteboi:** user-space **Pocket ID v3.6.0 binary** and **gateway** run as user `fatty` inside `~/data/taskmaster/` (loopback `127.0.0.1:14111` and `127.0.0.1:18081`, managed by `scripts/pocketid-user-service.sh`). System Caddy (`eating-shits.dynv6.net` on ports 80/443) is **unchanged** and still serves Memos only. The cutover command `sudo bash ~/data/taskmaster/scripts/deploy-cuteboi.sh` (backs up Caddyfile, reverse-proxies `/taskmaster/*` to gateway, writes top-level `POCKET_ID_DOMAIN` site block with local-only passkey-registration `remote_ip` ACL identical to `/auth/admin`, validates/reloads with auto-rollback) is prepared and ready to run manually.
 
 ## Repository map
 
 ```text
 .
 ├── web/                            # Static client (ES modules, zero build step)
-│   ├── index.html                  # Page shell: header/status pill, login banner, chat, chips, settings dialog
+│   ├── index.html                  # Full-screen #login-screen (default visible) + #app-shell (default hidden) + settings dialog
 │   ├── styles.css                  # Subtle Skeuomorphic theme (design.md)
 │   ├── app.js                      # UI/DOM only: rendering, localStorage, PKCE redirect/callback, token refresh, logout
 │   ├── auth.js                     # Pure OIDC PKCE logic (S256, authorize URL, code exchange, refresh, revoke, claim decode)
@@ -50,7 +50,9 @@ Taskmaster is an AI chatbot with code-implemented tool calling (starting with `r
 ├── scripts/
 │   ├── setup-pocket-id.mjs         # Idempotent Pocket ID provisioning via REST API + X-API-Key (group, user, public client, one-time login URL, .env update)
 │   ├── pocketid-user-service.sh    # Unprivileged start/stop/status for Pocket ID + gateway inside ~/data/taskmaster (no root/systemd)
-│   ├── deploy-cuteboi.sh           # `--user` non-root sync+restart; root mode adds backed-up Caddy cutover with auto-rollback
+│   ├── deploy-cuteboi.sh           # `--user` non-root sync+restart; root mode adds backed-up Caddy cutover (web + Pocket ID site w/ registration ACL)
+│   ├── update-caddyfile.py         # Pure/idempotent Caddyfile merger for TASKMASTER WEB and POCKETID SITE marker blocks
+│   ├── test_caddy_acl.py           # Offline tests for local-only registration matcher paths, remote_ip ranges, and merge safety
 │   ├── rollback-caddy-pocketid.sh  # Restore backed-up Caddyfile and reload (optional --stop-services)
 │   ├── e2e_pocketid_chrome.mjs     # Real passkey E2E via Chrome CDP virtual WebAuthn authenticator (zero npm deps)
 │   ├── test_jwt_verifier.mjs       # Offline JWT/JWKS unit tests
@@ -64,7 +66,7 @@ Taskmaster is an AI chatbot with code-implemented tool calling (starting with `r
 
 ## Data and control flow
 
-1. Browser loads Taskmaster from gateway (`/` directly, or `/taskmaster/` through Caddy `handle_path` once cut over). On startup `web/app.js` fetches `./api/auth-config` from gateway (`issuer`, `clientId`, `scopes`, endpoints — all public info). If no session, it shows the login banner and **sends zero `/v1/*` requests**.
+1. Browser loads Taskmaster from gateway (`/` directly, or `/taskmaster/` through Caddy `handle_path` once cut over). Until `session` exists, only full-screen `#login-screen` is visible (`#app-shell` ships `hidden`, chat DOM stays empty, settings dialog closed). On startup `web/app.js` fetches `./api/auth-config` from gateway (`issuer`, `clientId`, `scopes`, endpoints — all public info) and **sends zero `/v1/*` requests** while logged out.
 2. Clicking login generates a 32-byte random PKCE `code_verifier` (S256 challenge via Web Crypto) and strong random `state` (Pocket ID rejects weak state strings), stores them in `sessionStorage`, and navigates to `${POCKET_ID_ISSUER}/authorize`.
 3. Pocket ID verifies the user's passkey, checks that the user is in the `taskmaster-users` group (or configured allowed groups), and redirects back to the app's exact callback URL with `code` and `state`.
 4. Browser validates `state`, exchanges `code` + `code_verifier` at Pocket ID's `/api/oidc/token` (CORS `*` on token endpoint) for a JWT access token (`typ: at+jwt`) + refresh token + ID token. Session is persisted in `localStorage` (`taskmaster.oidc.v1`); expired tokens are refreshed automatically via `/api/oidc/token` (`grant_type=refresh_token`) with rotation support, and a single 401 triggers one forced refresh + retry.
@@ -87,5 +89,6 @@ Taskmaster is an AI chatbot with code-implemented tool calling (starting with `r
 - **No Pocket ID npm SDK / no external dependencies:** standard OIDC + Web Crypto in browser and Node `crypto` in gateway; keeps static `web/` build-free and makes gateway small and auditable.
 - **LAN mDNS (`8G.local`) to LM Studio instead of SSH reverse tunnel:** Linux resolves Windows by hostname (`libnss-mdns` already configured on cuteboi), so Windows DHCP IP changes don't matter. No Tailscale and no Windows inbound public port exposure.
 - **Non-root user services on cuteboi, Caddy isolated behind an explicit cutover script:** services run on loopback as user `fatty` inside `~/data/taskmaster`. System Caddy can either be left untouched (SSH port-forward access) or switched over via `sudo bash deploy-cuteboi.sh` with dated backups, validation, and automatic rollback on failure — never bypassing gateway auth via `file_server`.
+- **Public internet can only log in; passkey registration is LAN-only at Caddy:** Pocket ID gets its own top-level host (`POCKET_ID_DOMAIN`, default `pocketid.eating-shits.dynv6.net`). Its Caddy block gates `/signup*`, `/st*`, `/settings/account`, `/api/webauthn/register*`, `/api/webauthn/reauthenticate`, `/api/webauthn/credentials*`, `/api/signup*`, and Pocket ID admin paths behind `remote_ip` ranges identical to `/auth/admin` (404 otherwise); login/token/JWKS paths stay public. `setup-pocket-id.mjs` also enforces Pocket ID `allowUserSignups=disabled`. Only authenticated UI (OIDC passkey login) is reachable from public clients; direct loopback access to ports 14111/18081 via SSH port-forward is unaffected by Caddy ACLs.
 - **Compute numbers in code, not in the LLM:** `sum` and `average` are computed by `executeTool` in JS.
 - **No unauthenticated probes (CrowdSec safety):** UI sends zero `/v1` requests when logged out (verified by E2E network event assertion); test connection button has a 3s cooldown.

@@ -31,6 +31,8 @@ let authConfig = null;
 let session = loadSession();
 let refreshPromise = null;
 let loginNotice = "";
+let appRenderedOnce = false;
+const DEFAULT_LOGIN_HINT = "本应用需要登录后才能查看和使用。通过 Pocket ID 验证身份（指纹、人脸、PIN 或硬件安全密钥），无需密码。";
 
 function loadCfg() {
   try {
@@ -188,25 +190,32 @@ function renderAll() {
 }
 
 function updateAuthUi() {
-  const banner = $("login-banner");
+  const loggedIn = Boolean(session);
+  const loginScreen = $("login-screen");
+  const appShell = $("app-shell");
   const userLabel = $("user-label");
-  const loginBtn = $("btn-login");
   const logoutBtn = $("btn-logout");
-  if (session) {
-    banner.hidden = true;
-    userLabel.hidden = false;
+  if (loginScreen) loginScreen.hidden = loggedIn;
+  if (appShell) appShell.hidden = !loggedIn;
+  userLabel.hidden = !loggedIn;
+  logoutBtn.hidden = !loggedIn;
+  if (loggedIn) {
     userLabel.textContent = session.user?.name || "已登录";
-    loginBtn.hidden = true;
-    logoutBtn.hidden = false;
+    if (!appRenderedOnce) {
+      renderAll();
+      appRenderedOnce = true;
+    }
   } else {
-    banner.hidden = false;
-    userLabel.hidden = true;
-    loginBtn.hidden = false;
-    logoutBtn.hidden = true;
-    if (loginNotice) $("login-banner-hint").textContent = loginNotice;
+    // Never leave chat content or dialogs in the rendered DOM behind the login screen.
+    chatEl.innerHTML = "";
+    appRenderedOnce = false;
+    const dlg = $("settings-dialog");
+    if (dlg && dlg.open) dlg.close();
+    const hint = $("login-hint");
+    if (hint) hint.textContent = loginNotice || DEFAULT_LOGIN_HINT;
   }
   const savedLabel = $("cfg-user");
-  if (savedLabel) savedLabel.textContent = session ? `已登录：${session.user?.name || ""}（Pocket ID）` : "未登录（Pocket ID）";
+  if (savedLabel) savedLabel.textContent = loggedIn ? `已登录：${session.user?.name || ""}（Pocket ID）` : "未登录（Pocket ID）";
 }
 
 function setStatus(text, cls) {
@@ -274,7 +283,8 @@ async function startLogin() {
   loginNotice = "";
   if (!authConfig) {
     try { await loadAuthConfig(); } catch (err) {
-      $("login-banner-hint").textContent = `无法加载登录配置：${err.message}`;
+      loginNotice = `无法加载登录配置：${err.message}`;
+      $("login-hint").textContent = loginNotice;
       return;
     }
   }
@@ -284,7 +294,7 @@ async function startLogin() {
   try {
     sessionStorage.setItem(SS_PKCE, JSON.stringify({ codeVerifier, state, redirectUri }));
   } catch {
-    $("login-banner-hint").textContent = "当前浏览器禁用了会话存储，无法安全登录。";
+    $("login-hint").textContent = "当前浏览器禁用了会话存储，无法安全登录。";
     return;
   }
   window.location.assign(buildAuthorizeUrl({
@@ -348,7 +358,7 @@ async function sendText(text) {
   const trimmed = text.trim();
   if (!trimmed || busy) return;
   if (!session) {
-    loginNotice = "请先点击上方「使用 Pocket ID 登录」完成 passkey 登录。";
+    loginNotice = "请先使用 Pocket ID 登录后再操作。";
     updateAuthUi();
     setStatus("未登录", "offline");
     return;
@@ -433,7 +443,6 @@ $("btn-clear").addEventListener("click", () => {
 });
 
 $("btn-login").addEventListener("click", startLogin);
-$("btn-login-banner").addEventListener("click", startLogin);
 $("btn-logout").addEventListener("click", logout);
 
 const dialog = $("settings-dialog");
@@ -469,13 +478,12 @@ $("btn-save-settings").addEventListener("click", (e) => {
 });
 
 async function init() {
-  renderAll();
   updateAuthUi();
   try {
     await loadAuthConfig();
   } catch (err) {
     loginNotice = `认证服务未配置或网关未运行：${err.message}`;
-    $("login-banner-hint").textContent = loginNotice;
+    $("login-hint").textContent = loginNotice;
   }
   const exchanged = await handleOAuthCallback();
   if (!exchanged && session && !isSessionUsable(session)) {

@@ -44,10 +44,10 @@ http://8G.local:1234/v1  --(cuteboi mDNS 解析 8G.local)-->  Windows LM Studio�
 
 ### 2.2 Caddy 路由（正式 cutover 时由 `deploy-cuteboi.sh` 写入）
 
-- 部署时维护 `# BEGIN TASKMASTER WEB` … `# END TASKMASTER WEB` 块：
-  - `redir /taskmaster /taskmaster/`
-  - `handle_path /taskmaster/* { reverse_proxy http://127.0.0.1:18081 { flush_interval -1 } }`（剥掉 `/taskmaster` 前缀后交给网关，网关同时兼容带/不带前缀）
-- 正式 cutover 前，系统 `Caddyfile` **保持不变**（只含 Memos 反代 `127.0.0.1:5230` 和 `/auth/admin` ACL）。Pocket ID 公网上线需单独一个主机名（例如 `pocketid.eating-shits.dynv6.net`）反代到 `127.0.0.1:14111`，详见 `docs/POCKET_ID.md` §6。
+- 部署时通过 `scripts/update-caddyfile.py` 幂等维护两处标记块（Memos 和 `/auth/admin` ACL 不动）：
+  1. `eating-shits.dynv6.net` 内 `# BEGIN TASKMASTER WEB` … `# END TASKMASTER WEB` 块：`redir /taskmaster /taskmaster/`，以及 `handle_path /taskmaster/* { reverse_proxy http://127.0.0.1:18081 { flush_interval -1 } }`（剥掉 `/taskmaster` 前缀后交给网关）。
+  2. 顶层 `# BEGIN POCKETID SITE` … `# END POCKETID SITE` 块：`POCKET_ID_DOMAIN`（默认 `pocketid.eating-shits.dynv6.net`）反代到 `http://127.0.0.1:14111`，其中 passkey 注册相关路径（`/signup*`、`/st/*`、`/settings/account`、`/api/webauthn/register*`、`/api/webauthn/reauthenticate`、`/api/webauthn/credentials*`、`/api/signup*`）及 Pocket ID 管理后台（`/settings/admin*`、`/api/admin*`）受与 `/auth/admin` 相同的 `@pidLocalAllowed remote_ip` 内网白名单保护，公网来源返回 `404`；登录路径 `/login`、`/authorize`、`/api/webauthn/login/*`、`/api/oidc/*` 公网保持开放。详见 `docs/POCKET_ID.md` §2.1 与 §6。
+- 正式 cutover 前，系统 `Caddyfile` **保持不变**（只含 Memos 反代 `127.0.0.1:5230` 和 `/auth/admin` ACL）。
 
 ### 2.3 Pocket ID 与 passkey（替代旧的 Bearer token + 二维码配对）
 
