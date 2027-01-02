@@ -23,10 +23,20 @@ async function main() {
   const { publicKey, privateKey } = crypto.generateKeyPairSync("rsa", { modulusLength: 2048 });
   const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1", alg: "RS256", use: "sig" };
 
+  const adminCalls = [];
+  const PID_API_KEY = "pid-admin-api-key-secret-test-999";
   const issuerServer = http.createServer((req, res) => {
     if (req.url === "/.well-known/jwks.json") {
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ keys: [jwk] }));
+    } else if (req.url.startsWith("/api/admin/users")) {
+      adminCalls.push({ method: req.method, url: req.url, apiKey: req.headers["x-api-key"] });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      if (req.method === "GET") {
+        res.end(JSON.stringify({ data: [{ id: "u-master", username: "master" }] }));
+      } else {
+        res.end(JSON.stringify({ token: "OAT-LOCAL-REG-123" }));
+      }
     } else {
       res.writeHead(404).end();
     }
@@ -50,6 +60,10 @@ async function main() {
     config: {
       issuer,
       clientId: CLIENT_ID,
+      internalBaseUrl: issuer,
+      pocketIdApiKey: PID_API_KEY,
+      registerUsername: "master",
+      registerTtl: "30m",
       jwksUrl: `${issuer}/.well-known/jwks.json`,
       lmStudioBaseUrl: `http://127.0.0.1:${lmPort}/v1`,
       lmStudioApiKey: LM_KEY,
@@ -95,12 +109,48 @@ async function main() {
     assert.equal(r4.status, 404);
     assert.equal(upstreamCalls.length, 1, "Disallowed path must not reach upstream");
 
-    // 5. /api/auth-config exposes only public values
-    const cfgRes = await fetch(`${base}/taskmaster/api/auth-config`);
-    const cfg = await cfgRes.json();
-    assert.equal(cfg.clientId, CLIENT_ID);
-    assert.equal(cfg.issuer, issuer);
-    assert.ok(!JSON.stringify(cfg).includes(LM_KEY));
+    // 5. /api/auth-config exposes public values + Caddy-classified accessMode, never API keys
+    const pubRes = await fetch(`${base}/taskmaster/api/auth-config`, {
+      headers: { "X-Taskmaster-Access-Mode": "public" },
+    });
+    assert.equal(pubRes.headers.get("cache-control"), "no-store");
+    const pubCfg = await pubRes.json();
+    assert.equal(pubCfg.clientId, CLIENT_ID);
+    assert.equal(pubCfg.issuer, issuer);
+    assert.equal(pubCfg.accessMode, "public");
+    assert.equal(pubCfg.allowRegistration, false);
+    assert.ok(!JSON.stringify(pubCfg).includes(LM_KEY));
+    assert.ok(!JSON.stringify(pubCfg).includes(PID_API_KEY));
+
+    const locRes = await fetch(`${base}/taskmaster/api/auth-config`, {
+      headers: { "X-Taskmaster-Access-Mode": "local" },
+    });
+    assert.equal(locRes.headers.get("cache-control"), "no-store");
+    const locCfg = await locRes.json();
+    assert.equal(locCfg.accessMode, "local");
+    assert.equal(locCfg.allowRegistration, true);
+    assert.ok(!JSON.stringify(locCfg).includes(PID_API_KEY));
+
+    // 5b. Local passkey registration endpoint: 404 for public, OAT link for local, key stays server-side
+    const regPub = await fetch(`${base}/taskmaster/api/register-local`, {
+      method: "POST",
+      headers: { "X-Taskmaster-Access-Mode": "public" },
+    });
+    assert.equal(regPub.status, 404);
+    assert.equal(regPub.headers.get("cache-control"), "no-store");
+    assert.equal(adminCalls.length, 0, "Public client must never trigger admin OAT minting");
+
+    const regLoc = await fetch(`${base}/taskmaster/api/register-local`, {
+      method: "POST",
+      headers: { "X-Taskmaster-Access-Mode": "local" },
+    });
+    assert.equal(regLoc.status, 200);
+    assert.equal(regLoc.headers.get("cache-control"), "no-store");
+    const regBody = await regLoc.json();
+    assert.equal(regBody.registerUrl, `${issuer}/lc/OAT-LOCAL-REG-123?redirect=${encodeURIComponent("/signup/add-passkey")}`);
+    assert.equal(adminCalls.length, 2);
+    assert.ok(adminCalls.every((c) => c.apiKey === PID_API_KEY));
+    assert.ok(!JSON.stringify(regBody).includes(PID_API_KEY));
 
     // 6. Static files served at /taskmaster/ and /, dotfiles blocked
     const html = await (await fetch(`${base}/taskmaster/`)).text();

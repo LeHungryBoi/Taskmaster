@@ -2,6 +2,8 @@
 
 import http from "node:http";
 import { publicAuthConfig } from "./config.js";
+import { classifyAccessMode } from "./access.js";
+import { mintLocalRegisterUrl } from "./local-register.js";
 import { createTokenVerifier, TokenVerifyError } from "./jwt-verifier.js";
 import { forwardToLmStudio } from "./upstream.js";
 import { serveStaticFile } from "./static-files.js";
@@ -12,6 +14,7 @@ function sendJson(res, status, obj) {
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(body),
     "Cache-Control": "no-store",
+    "Vary": "X-Taskmaster-Access-Mode",
     "X-Content-Type-Options": "nosniff",
   });
   res.end(body);
@@ -67,7 +70,24 @@ export function createGatewayServer({ config, verifier, fetchImpl = fetch }) {
         return;
       }
       if (relPath === "/api/auth-config" && req.method === "GET") {
-        sendJson(res, 200, publicAuthConfig(config));
+        sendJson(res, 200, publicAuthConfig(config, classifyAccessMode(req)));
+        return;
+      }
+      if (relPath === "/api/register-local" && req.method === "POST") {
+        if (classifyAccessMode(req) !== "local") {
+          sendJson(res, 404, { error: "not_found" });
+          return;
+        }
+        if (!config.pocketIdApiKey) {
+          sendJson(res, 503, { error: "registration_unavailable" });
+          return;
+        }
+        try {
+          const registerUrl = await mintLocalRegisterUrl({ config, fetchImpl });
+          sendJson(res, 200, { registerUrl });
+        } catch {
+          sendJson(res, 502, { error: "registration_failed" });
+        }
         return;
       }
       if (relPath === "/v1" || relPath.startsWith("/v1/")) {

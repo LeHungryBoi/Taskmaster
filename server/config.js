@@ -64,11 +64,23 @@ export function readConfig({ env = process.env, envFile = defaultEnvFilePath() }
   const lmStudioBaseUrl = stripTrailingSlash(merged.LMSTUDIO_BASE_URL || "http://8G.local:1234/v1");
   const scopes = String(merged.POCKET_ID_SCOPES || "openid profile email offline_access").trim();
 
+  // Server-only Pocket ID API key for local passkey registration (never sent to browser).
+  // Defaults to STATIC_API_KEY from pocket-id/pocket-id.env next to gateway .env on cuteboi.
+  const envDir = path.dirname(envFile || defaultEnvFilePath());
+  const pocketEnvFile = merged.POCKET_ID_ENV_FILE || path.join(envDir, "pocket-id", "pocket-id.env");
+  const pocketEnv = loadEnvFile(pocketEnvFile);
+  const pocketIdApiKey = String(
+    merged.POCKET_ID_API_KEY || merged.STATIC_API_KEY || pocketEnv.STATIC_API_KEY || ""
+  ).trim();
+
   return {
     issuer,
     clientId,
     internalBaseUrl,
     jwksUrl,
+    pocketIdApiKey,
+    registerUsername: String(merged.POCKET_ID_REGISTER_USERNAME || "master").trim() || "master",
+    registerTtl: String(merged.POCKET_ID_REGISTER_TTL || "30m").trim() || "30m",
     lmStudioBaseUrl,
     lmStudioApiKey,
     scopes,
@@ -79,7 +91,8 @@ export function readConfig({ env = process.env, envFile = defaultEnvFilePath() }
   };
 }
 
-export function publicAuthConfig(config) {
+export function publicAuthConfig(config, accessMode = "public") {
+  const local = accessMode === "local";
   return {
     issuer: config.issuer,
     clientId: config.clientId,
@@ -88,5 +101,7 @@ export function publicAuthConfig(config) {
     endSessionEndpoint: `${config.issuer}/api/oidc/end-session`,
     revocationEndpoint: `${config.issuer}/api/oidc/revoke`,
     scopes: config.scopes,
+    accessMode: local ? "local" : "public",
+    allowRegistration: local && Boolean(config.pocketIdApiKey),
   };
 }

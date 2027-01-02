@@ -13,6 +13,8 @@ Verifies:
 
 from __future__ import annotations
 
+import ipaddress
+import json
 import os
 import re
 import shutil
@@ -98,6 +100,28 @@ def main() -> None:
     assert "reverse_proxy http://127.0.0.1:14111" in text
     assert "file_server" not in text
 
+    # 3b. Gateway access-mode classification matcher uses the EXACT same CIDRs as registration ACL,
+    # and sets/overrides X-Taskmaster-Access-Mode on both local and public reverse_proxy branches.
+    ml = re.search(r"^[ \t]*@localClient remote_ip (.+)$", text, re.MULTILINE)
+    ma = re.search(r"^[ \t]*@pidLocalAllowed remote_ip (.+)$", text, re.MULTILINE)
+    assert ml and ma, "Missing @localClient or @pidLocalAllowed remote_ip matcher"
+    assert ml.group(1).strip() == ma.group(1).strip() == ADMIN_ALLOWED_RANGES
+
+    tm_block = text.split("pocketid.eating-shits.dynv6.net")[0]
+    assert "handle @localClient" in tm_block
+    assert "header_up X-Taskmaster-Access-Mode local" in tm_block
+    assert "header_up X-Taskmaster-Access-Mode public" in tm_block
+    assert tm_block.count("header_up X-Taskmaster-Access-Mode") == 2
+
+    # CIDR math check: home IPv6 and LAN ranges included, arbitrary public IPv4/IPv6 excluded.
+    networks = [ipaddress.ip_network(c) for c in ADMIN_ALLOWED_RANGES.split()]
+    for ip in ("127.0.0.1", "192.168.1.50", "10.1.2.3", "100.64.1.1", "2408:8248:607:9760:abcd::5"):
+        addr = ipaddress.ip_address(ip)
+        assert any(addr in n for n in networks), f"Expected local IP missing from ACL: {ip}"
+    for ip in ("8.8.8.8", "203.0.113.7", "2001:4860:4860::8888"):
+        addr = ipaddress.ip_address(ip)
+        assert not any(addr in n for n in networks), f"Public IP unexpectedly allowed: {ip}"
+
     # 4. Real `caddy adapt` on main Caddyfile + single import line (skip if caddy absent)
     caddy_bin = os.environ.get("CADDY_BIN") or shutil.which("caddy")
     if caddy_bin:
@@ -109,6 +133,8 @@ def main() -> None:
             capture_output=True, text=True,
         )
         assert proc.returncode == 0, f"caddy adapt failed: {proc.stderr}"
+        adapted = json.loads(proc.stdout)
+        assert adapted.get("apps", {}).get("http"), "adapted config missing http app"
         # Empty glob dir must also be valid
         (tmp / "empty" ).mkdir(exist_ok=True)
         (tmp / "Caddyfile").write_text(f"{MAIN_CADDY_SAMPLE}\nimport {(tmp / 'empty' / '*.caddy').as_posix()}\n", encoding="utf-8")

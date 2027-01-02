@@ -8,13 +8,15 @@ Full Pocket ID setup, provisioning, and Caddy cutover/rollback steps: [`docs/POC
 
 | File | Responsibility |
 |------|----------------|
-| `web/index.html` | Full-screen `#login-screen` gate (visible by default) + `#app-shell` (hidden by default: header/status pill/logout/settings, chat feed, chips, composer) + settings `<dialog>` |
+| `web/index.html` | Full-screen `#login-screen` gate (visible by default, with Local/Public badge and local-only Register group) + `#app-shell` (hidden by default: header with badge/status pill/logout/settings, chat feed, chips, composer) + settings `<dialog>` |
 | `web/styles.css` | Subtle Skeuomorphic styling per root `design.md` |
 | `web/auth.js` | Pure OIDC PKCE logic (no DOM/storage side effects): S256 `code_challenge`, random verifier/state, authorize URL, code exchange, refresh-token rotation, revoke, base64url/UTF-8 ID-token claim decode |
 | `web/tools.js` | Pure logic: `TOOL_SPECS` (JSON Schema for `roll_dice`), `executeTool(name, rawArgs, rng)`, `SYSTEM_PROMPT` |
 | `web/llm.js` | Pure logic: `runChatTurn()` (multi-turn `tool_calls` ↔ `role:"tool"` loop, max 4 tool rounds, `tool_choice:"none"` budget-exhaustion pass) and `checkBackend()` |
-| `web/app.js` | UI layer: DOM rendering, `localStorage` session/history, settings dialog, OAuth redirect + `state` validation on callback, proactive & 401-retry token refresh, logout revoke |
-| `server/` | Node 20 zero-dependency gateway: verifies Pocket ID access tokens via JWKS, injects `LMSTUDIO_API_KEY` server-side on allowed `/v1/*` calls, serves `web/` and `/api/auth-config` |
+| `web/app.js` | UI layer: DOM rendering, `localStorage` session/history, settings dialog, proactive & 401-retry token refresh, wiring to auth flow controller |
+| `web/login-flow.js` | Browser auth-flow controller: `/api/auth-config` fetch, OIDC PKCE redirect + `state` validation on callback, local Register redirect handler, logout revoke |
+| `web/access-ui.js` | Pure Local/Public badge view-model (`本地访问 · Local` / `公网访问 · Public`) and local registration request helper (origin-checked `registerUrl`) |
+| `server/` | Node 20 zero-dependency gateway: verifies Pocket ID access tokens via JWKS, injects `LMSTUDIO_API_KEY` server-side on allowed `/v1/*` calls, serves `web/`, `/api/auth-config` (with `accessMode`/`allowRegistration`), and local-only `POST /api/register-local` |
 | `scripts/setup-pocket-id.mjs` | Idempotent REST API provisioning of group/user/public PKCE client + `allowUserSignups=disabled` + one-time login link + `.env` update |
 | `scripts/pocketid-user-service.sh` | Non-root process manager inside `~/data/taskmaster` (no systemd, no Docker) |
 | `caddy/taskmaster.caddy` | Standalone Caddy sites (`taskmaster.*` → gateway, `pocketid.*` → Pocket ID with LAN-only registration ACL), imported via one top-level line in main Caddyfile |
@@ -36,6 +38,8 @@ UI logic and pure OIDC/LLM/tool logic stay in separate modules per `AGENTS.md`.
 - The old manual Bearer-token input in Settings, `#token=` fragment login, and pairing QR scripts are superseded. `pair.mjs` / `qr.mjs` remain in the repo as legacy helpers only; `deploy-cuteboi.sh` no longer generates tokens or QRs or writes static-file Caddy routes (which would bypass gateway auth).
 - **Login-only gate (unauthenticated users never see the app UI):** static HTML ships `#login-screen` visible and `#app-shell` with `hidden`, so nothing of the chat UI renders even before JS runs. While `session` is null, `updateAuthUi()` also clears `#chat` DOM, closes `#settings-dialog` if open, and leaves only the centered login card. After login (or passkey redirect callback + token exchange) it hides `#login-screen` and renders chat into `#app-shell`. Logout (or unrecoverable token refresh / session loss) immediately restores the login-only screen. Unauthenticated sessions send zero `/v1/*` requests (CrowdSec safety).
 - Session tokens are stored in `localStorage` key `taskmaster.oidc.v1`; pending PKCE verifier/state are in `sessionStorage` key `taskmaster.pkce.v1` and scrubbed from the URL with `history.replaceState` immediately on return (`?code=...&state=...`).
+- **Local vs Public indicator & Register button:** `/api/auth-config` returns `accessMode` (`"local"` or `"public"`) and `allowRegistration` (`true` only when local and the server has a Pocket ID `STATIC_API_KEY`). Caddy sets/overrides `X-Taskmaster-Access-Mode` via `remote_ip` (`@localClient` = `@pidLocalAllowed`), and the gateway additionally only trusts `local` from a loopback TCP peer (`server/access.js`). The login card and logged-in topbar show `本地访问 · Local` or `公网访问 · Public`. Local users also see the amber dashed-border **注册 Passkey（仅本地 Local）** button; public users never see it, and a JS click guard plus server-side 404 guard enforce it independently of CSS.
+- Clicking Register calls `POST /api/register-local`, which mints a 30-minute Pocket ID one-time access token (OAT) for `POCKET_ID_REGISTER_USERNAME` (default `master`) server-side via Pocket ID's admin API and returns `<issuer>/lc/<token>?redirect=%2Fsignup%2Fadd-passkey`. The browser validates that `registerUrl` shares `issuer`'s origin before navigating; the user completes WebAuthn passkey binding on Pocket ID (local ACL) and then returns to Taskmaster to log in. `allowUserSignups` stays `disabled`.
 - Settings dialog shows the current Pocket ID account name, lets you override API base URL and model identifier, and has a "测试连接" button (3s cooldown, uses the logged-in session token).
 
 ## Verification (all run and passing)
@@ -45,6 +49,8 @@ UI logic and pure OIDC/LLM/tool logic stay in separate modules per `AGENTS.md`.
    node scripts/test_jwt_verifier.mjs
    node scripts/test_web_auth.mjs
    node scripts/test_gateway.mjs
+   node scripts/test_access_ui.mjs
+   node scripts/test_app_boot.mjs
    python3 scripts/test_caddy_acl.py   # Windows 本地也可用 python（需 Git Bash 在 PATH）
    ```
 2. Browser `tools.js` + `llm.js` live integration test against LM Studio (pass API key via env, not CLI args):
@@ -64,7 +70,7 @@ UI logic and pure OIDC/LLM/tool logic stay in separate modules per `AGENTS.md`.
   ```bash
   bash ~/data/taskmaster/scripts/deploy-cuteboi.sh
   ```
-  Syncs `web/`, `server/`, `scripts/` (and `caddy/taskmaster.caddy` into the Caddy import directory if that directory is writable) and restarts Pocket ID + gateway as the current user on loopback (`127.0.0.1:14111` and `127.0.0.1:18081`).
+  Syncs `web/`, `server/`, `scripts/` (and `caddy/taskmaster.caddy` into the Caddy import directory if that directory is writable) and restarts Pocket ID + gateway as the current user on loopback (`127.0.0.1:14111` and `127.0.0.1:18081`). Note: the script runs **on cuteboi** against `~/data/taskmaster` (from Windows, first `scp`/tar-copy changed files into `~/data/taskmaster` over SSH port 222). Whenever `caddy/taskmaster.caddy` changed (e.g. `header_up X-Taskmaster-Access-Mode`), also run `bash ~/data/taskmaster/scripts/reload-caddy-import.sh` — restarting the gateway does not apply Caddyfile changes.
 
 - **Public Caddy wiring (standalone file + one `import` line; full steps in `docs/POCKET_ID.md` §6):**
   - `caddy/taskmaster.caddy` defines `taskmaster.eating-shits.dynv6.net` → gateway `127.0.0.1:18081` and `pocketid.eating-shits.dynv6.net` → Pocket ID `127.0.0.1:14111` (with LAN-only registration/admin `remote_ip` ACL returning 404 to public clients). Main `Caddyfile`'s Memos and `/auth/admin` content stays untouched; only one top-level line is added: `import /data/taskmaster-caddy/*.caddy` (using the container's existing `/data` mount at `/home/fatty/data/caddy/data/taskmaster-caddy/`).

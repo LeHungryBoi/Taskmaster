@@ -65,7 +65,7 @@ passkey 注册发生在 **Pocket ID 自己的域名**上，不在 Taskmaster 的
 | 账户内添加 passkey 页（内网专属） | `/settings/account` | 已登录用户点「Add passkey」的页面 |
 | 注册/管理 API（内网专属，硬门槛） | `/api/webauthn/register` 和 `/api/webauthn/register/*`（`/start`、`/finish`）、`/api/webauthn/reauthenticate`、`/api/webauthn/credentials` 和 `/api/webauthn/credentials/*`、`/api/signup` 和 `/api/signup/*` | 真正创建凭证、sudo 确认、增删改 passkey 的后端接口 |
 | 管理后台（内网专属） | `/settings/admin` 和 `/settings/admin/*`、`/api/admin` 和 `/api/admin/*` | Pocket ID 管理员后台与接口（同样只允许内网） |
-| **登录路径（公网必须放行）** | `/login*`、`/authorize`、`/interaction*`、`/end-session`、`/api/webauthn/login/start`、`/api/webauthn/login/finish`、`/api/oidc/*`、`/.well-known/*`、`/api/application-assets/*` 等 | 公网用户登录、换 token、刷新 token 所需，**绝不封锁** |
+| **登录路径（公网必须放行）** | `/login*`、`/lc/*`（一次性登录码换会话，跳内网页面仍受内网 ACL 拦截）、`/authorize`、`/interaction*`、`/end-session`、`/api/webauthn/login/start`、`/api/webauthn/login/finish`、`/api/oidc/*`、`/.well-known/*`、`/api/application-assets/*` 等 | 公网用户登录、换 token、刷新 token 所需，**绝不封锁** |
 
 **3. Caddy 里的规则（与 `/auth/admin` 完全同款）**
 
@@ -94,7 +94,8 @@ handle {
 - 内网白名单网段取自现有 `/auth/admin` 的 `@adminAllowed`（回环、RFC1918 内网、Tailscale `100.64.0.0/10`、链路本地及 IPv6 段），并额外加入当前家庭 IPv6 前缀 `2408:8248:607:9760::/64`（因为旧 `/auth/admin` 写死的 `2408:8248:602:de00::/64` 已不是当前前缀，不加的话自己家 IPv6 访问会被拦成 404——已在真实生产 Caddy 上做 A/B 验证：加之前 Windows 公网 IPv6 访问 `register/start` 返回 `404`，加之后返回后端的 `401`）。未命中白名单一律 `404`（不暴露接口是否存在），与 `/auth/admin` 策略一致。`/auth/admin` 本身的配置未改动。
 - Caddy 没有配 `trusted_proxies` 时，`remote_ip` 只看真实 TCP 对端 IP，客户端伪造 `X-Forwarded-For` / `X-Real-IP` **无效**（已用真实 Caddy 二进制实测验证）。
 - 双重保险：`scripts/setup-pocket-id.mjs` 每次运行都会确保 Pocket ID 自身的 `allowUserSignups` 为 `"disabled"`（当前实例实测本来就是 `disabled`）。
-- **效果**：公网用户访问 Taskmaster → 只有登录页 → 点登录去 Pocket ID 做 passkey 验证 → 回来正常使用；公网用户手动敲 `/signup/add-passkey`、`/settings/account`、邀请链接或直接调注册 API 全部得到 404。从内网（家里 Wi-Fi / LAN）则可以正常打开这些注册路径绑定新 passkey。
+- **效果**：公网用户访问 Taskmaster → 看到 `公网访问 · Public` 徽标与登录按钮（无 Register 按钮）→ 点登录去 Pocket ID 做 passkey 验证 → 回来正常使用；公网用户手动敲 `/signup/add-passkey`、`/settings/account`、邀请链接或直接调注册 API 全部得到 404。从内网（家里 Wi-Fi / LAN）访问则显示 `本地访问 · Local` 徽标，并在登录卡片显示本地专属「注册 Passkey（仅本地 Local）」按钮（`web/access-ui.js` + 网关 `POST /api/register-local`），点击即可通过 Pocket ID 一次性登录码（OAT）自动登录到 `/signup/add-passkey` 绑定 passkey；也可以直接打开这些注册路径绑定新 passkey。
+- **主页 Register 按钮的安全边界**：Taskmaster 站点同样用互斥 `handle @localClient`（`@localClient` 的 CIDR 列表与下方 `@pidLocalAllowed` 逐字一致，由 `scripts/test_caddy_acl.py` 断言）向网关发送 `X-Taskmaster-Access-Mode: local|public`（`header_up` 覆盖客户端伪造值）；网关 `server/access.js` 只在 TCP 对端为回环地址时信任 `local`（`public` 永远优先）。`POST /api/register-local` 非本地一律 `404`、无服务端 API Key 为 `503`、上游 Pocket ID 管理接口失败为 `502`；`STATIC_API_KEY` 只从服务端环境变量或 `pocket-id/pocket-id.env` 读取，绝不进入浏览器或 git。Pocket ID 的 `/lc/<code>` 属于公开登录路径（见下表放行规则），OAT 换到会话 cookie 后跳转到内网放行的 `/signup/add-passkey`。
 
 ## 3. Pocket ID 里自动建了什么（`scripts/setup-pocket-id.mjs`）
 
@@ -223,7 +224,7 @@ sudo bash -c 'set -e; D=/home/fatty/data/caddy/data/taskmaster-caddy; mkdir -p "
 
 ### 上线后在哪注册 passkey、在哪登录
 
-- **在内网注册 passkey**：一次性登录链接 `https://pocketid.eating-shits.dynv6.net/lc/<code>`（`setup-pocket-id.mjs` 输出的 `loginUrl`），或内网浏览器打开 `https://pocketid.eating-shits.dynv6.net/settings/account` 点 **Add passkey**。
+- **在内网注册 passkey**：内网打开 `https://taskmaster.eating-shits.dynv6.net/` 主页直接点「注册 Passkey（仅本地 Local）」（跳到 Pocket ID 给已有账号 `POCKET_ID_REGISTER_USERNAME` 绑定新 passkey，默认用户 `master`）；或使用 `setup-pocket-id.mjs` 输出的 `loginUrl`（形如 `https://pocketid.eating-shits.dynv6.net/lc/<code>`）；或内网打开 `https://pocketid.eating-shits.dynv6.net/settings/account` 点 **Add passkey**。
 - **公网使用**：手机在外打开 `https://taskmaster.eating-shits.dynv6.net/` → 只看到全屏登录页 → 用 passkey 登录即可正常使用；公网访问 `/signup*`、`/settings/account`、注册 API 或 Pocket ID 管理后台全部返回 `404`。
 - **内网 ACL 的 IPv6 前缀注意点**：`taskmaster.caddy` 中 `@pidLocalAllowed` 已包含 `/auth/admin` 的全部网段并补上当前家庭 IPv6 前缀 `2408:8248:607:9760::/64`。如果将来运营商换了 IPv6 前缀导致内网打开注册页拿到 `404`，直接把 `caddy/taskmaster.caddy`（或生效目录里的 `taskmaster.caddy`）里那行的 IPv6 前缀改成新前缀，再跑 `bash ~/data/taskmaster/scripts/reload-caddy-import.sh` 即可（普通用户权限足够，无需 sudo）。
 

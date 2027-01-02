@@ -47,7 +47,7 @@ http://8G.local:1234/v1  --(cuteboi mDNS 解析 8G.local)-->  Windows LM Studio�
 - Taskmaster 的全部 Caddy 配置只放在一个独立文件 **`caddy/taskmaster.caddy`**（仓库规范源，cuteboi 上主副本在 `~/data/taskmaster/caddy/taskmaster.caddy`，生效位置在宿主 `/home/fatty/data/caddy/data/taskmaster-caddy/taskmaster.caddy` → 容器内 `/data/taskmaster-caddy/taskmaster.caddy`）。
 - 主 `Caddyfile` 原有 `eating-shits.dynv6.net`（Memos）和 `/auth/admin` ACL **内容一字不改**，只在顶层加一行：`import /data/taskmaster-caddy/*.caddy`。复用容器已有的 `/data` 挂载（宿主 `./data` → `/data`），**不改 `docker-compose.yml`、不加挂载、不重建容器**。
 - 文件内是两个独立主机名站点（**不能在这里再写 `eating-shits.dynv6.net`**，Caddy 会因 `ambiguous site definition` 拒绝）：
-  - `taskmaster.eating-shits.dynv6.net` → `http://127.0.0.1:18081`（网关，负责登录页静态资源与 `/v1` 令牌校验）。
+  - `taskmaster.eating-shits.dynv6.net` → `http://127.0.0.1:18081`（网关，负责登录页静态资源与 `/v1` 令牌校验）。按 `@localClient remote_ip`（与 `@pidLocalAllowed` 同一组内网白名单）互斥分流：`header_up X-Taskmaster-Access-Mode local` 或 `public` 覆盖后传给网关，供 `/api/auth-config` 和仅内网可用的 `POST /api/register-local` 判定本机来源。
   - `pocketid.eating-shits.dynv6.net` → `http://127.0.0.1:14111`（Pocket ID），注册相关路径（`/signup*`、`/st/*`、`/settings/account`、`/api/webauthn/register*`、`/api/webauthn/reauthenticate`、`/api/webauthn/credentials*`、`/api/signup*`）及管理后台（`/settings/admin*`、`/api/admin*`）受与 `/auth/admin` 相同的 `remote_ip` 内网白名单保护，公网返回 `404`；登录路径公网开放。详见 `docs/POCKET_ID.md` §2.1 与 §6。
 - nftables **不需要改动**（公网只访问 Caddy 已在监听的 80/443，Pocket ID 和网关只监听 `127.0.0.1`）。
 - 一旦上述一次性目录与 `import` 行就位，后续 `fatty` **无需 root** 就能改 `.caddy` 并用 `reload-caddy-import.sh`（admin API `127.0.0.1:2019` `/adapt`+`/load`，自动备份旧 JSON 配置）重载；回滚用 `rollback-caddy-pocketid.sh`（把 `taskmaster.caddy` 改名移出 `*.caddy` 通配再重载，主 Caddyfile 完全不动；通配匹配 0 个文件是合法的）。
@@ -55,13 +55,17 @@ http://8G.local:1234/v1  --(cuteboi mDNS 解析 8G.local)-->  Windows LM Studio�
 
 ### 2.3 Pocket ID 与 passkey（替代旧的 Bearer token + 二维码配对）
 
-- 用户在网页点击「使用 Pocket ID 登录」，浏览器走 OIDC Authorization Code + PKCE（Public 客户端，无 secret）；`web/app.js` 自动处理回调换票和 refresh token 轮换。
+- 用户在网页点击「使用 Pocket ID 登录」，浏览器走 OIDC Authorization Code + PKCE（Public 客户端，无 secret）；`web/login-flow.js`（由 `web/app.js` 调用）处理回调换票、refresh token 轮换和登录/注册跳转。
+- 登录页与登录后顶栏显示 `本地访问 · Local` / `公网访问 · Public` 徽标（来自 `/api/auth-config` 的 `accessMode`）。仅当内网且网关持有 Pocket ID `STATIC_API_KEY`（默认自动读同目录 `pocket-id/pocket-id.env`，也可用 `POCKET_ID_API_KEY` 覆盖，仅服务端使用）时，`allowRegistration` 为 `true` 并显示琥珀色虚线边框的「注册 Passkey（仅本地 Local）」按钮；公网隐藏且服务端 `POST /api/register-local` 返回 404。点击后为 `POCKET_ID_REGISTER_USERNAME`（默认 `master`）铸造 30 分钟一次性登录链接 `/lc/<token>?redirect=/signup/add-passkey`，在内网完成绑定后回主页登录；`allowUserSignups` 仍为 `disabled`。
 - 网页持有 Pocket ID access token 调网关 `/v1/*`；网关在服务端用 JWKS 验签后注入 `LMSTUDIO_API_KEY` 转发给 LM Studio。浏览器和 git 中都没有 `LMSTUDIO_API_KEY`。
 - 旧 `pair.mjs` / `qr.mjs` 与 `~/data/taskmaster/token` 静态令牌流程已被替代，不再由部署脚本生成。
 - 重新部署代码（仅用户态，不需要 root）：
 
 ```bash
+# 在 cuteboi 上执行（从 Windows 部署需先通过 SSH 把 web/、server/、scripts/、caddy/taskmaster.caddy 同步到 ~/data/taskmaster/）
 bash ~/data/taskmaster/scripts/deploy-cuteboi.sh --user
+# 若 caddy/taskmaster.caddy 有改动（例如 header_up 访问模式头），必须再热重载 Caddy：
+bash ~/data/taskmaster/scripts/reload-caddy-import.sh
 ```
 
 - 服务管理（普通用户执行即可）：
@@ -86,7 +90,7 @@ lms load huihui-granite-4.0-h-tiny-abliterated-i1 --identifier granite-tiny -y
 - 用户态健康检查：`curl -sS http://127.0.0.1:18081/healthz`（网关）、`curl -sS http://127.0.0.1:14111/healthz`（Pocket ID）。
 - 未带 token 请求 `http://127.0.0.1:18081/v1/models` 必须返回 `401`（网关直接拦截，不打到 LM Studio）。
 - 通过 SSH 本地转发（`-L 127.0.0.1:14111:... -L 127.0.0.1:18081:...`）在浏览器打开 `http://localhost:18081/` 登录使用（详见 `docs/POCKET_ID.md` §5）。
-- 自动化测试：`node scripts/test_jwt_verifier.mjs && node scripts/test_web_auth.mjs && node scripts/test_gateway.mjs`，以及真实 passkey 浏览器 E2E `node scripts/e2e_pocketid_chrome.mjs`（运行与结果见 `docs/POCKET_ID.md` §8）。
+- 自动化测试：`node scripts/test_jwt_verifier.mjs && node scripts/test_web_auth.mjs && node scripts/test_gateway.mjs && node scripts/test_access_ui.mjs && node scripts/test_app_boot.mjs`，以及真实 passkey 浏览器 E2E `node scripts/e2e_pocketid_chrome.mjs`（运行与结果见 `docs/POCKET_ID.md` §8）。
 
 ### 2.6 CrowdSec 与 401 的关系（容易踩坑）
 
