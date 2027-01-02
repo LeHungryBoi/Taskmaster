@@ -27,8 +27,13 @@
         </div>
       </div>
       <h2 class="login-heading">使用 Passkey 安全登录</h2>
+      <span id="login-access-badge" class="access-badge" hidden></span>
       <p id="login-hint" class="hint login-hint">本应用需要登录后才能查看和使用。通过 Pocket ID 验证身份（指纹、人脸、PIN 或硬件安全密钥），无需密码。</p>
       <button id="btn-login" class="send-btn login-submit" type="button">使用 Pocket ID 登录</button>
+      <div id="register-group" class="register-group" hidden>
+        <button id="btn-register" class="register-btn" type="button">注册 Passkey（仅本地 Local）</button>
+        <p id="register-hint" class="hint">仅限本地网络：跳转到 Pocket ID 绑定 Passkey（指纹/人脸/安全密钥），完成后回到本页登录。</p>
+      </div>
     </section>
   </main>
 
@@ -51,6 +56,7 @@
         </div>
       </div>
       <div class="topbar-actions">
+        <span id="app-access-badge" class="access-badge" hidden></span>
         <span id="status-pill" class="status-pill offline">未登录</span>
         <span id="user-label" class="user-label" hidden></span>
         <button id="btn-logout" class="icon-btn" type="button" hidden>退出</button>

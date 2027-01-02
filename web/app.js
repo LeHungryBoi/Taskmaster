@@ -1,21 +1,12 @@
 // UI layer only: DOM rendering, localStorage persistence, Pocket ID session lifecycle, event wiring.
 
-import { runChatTurn, checkBackend } from "./llm.js";
-import {
-  createPkcePair,
-  randomUrlSafe,
-  buildAuthorizeUrl,
-  exchangeCodeForTokens,
-  refreshAccessToken,
-  revokeToken,
-  isSessionUsable,
-  buildRedirectUri,
-} from "./auth.js";
+import { refreshAccessToken, isSessionUsable } from "./auth.js";
+import { updateAccessDom } from "./access-ui.js";
+import { createLoginFlow, DEFAULT_LOGIN_HINT } from "./login-flow.js";
 
 const LS_CFG = "taskmaster.cfg.v1";
 const LS_HIST = "taskmaster.history.v1";
 const LS_SESSION = "taskmaster.oidc.v1";
-const SS_PKCE = "taskmaster.pkce.v1";
 const MAX_STORED_MESSAGES = 40;
 
 const $ = (id) => document.getElementById(id);
@@ -27,12 +18,10 @@ const statusPill = $("status-pill");
 let busy = false;
 let cfg = loadCfg();
 let history = loadHistory();
-let authConfig = null;
 let session = loadSession();
 let refreshPromise = null;
-let loginNotice = "";
 let appRenderedOnce = false;
-const DEFAULT_LOGIN_HINT = "本应用需要登录后才能查看和使用。通过 Pocket ID 验证身份（指纹、人脸、PIN 或硬件安全密钥），无需密码。";
+
 
 function loadCfg() {
   try {
@@ -64,6 +53,13 @@ function saveSession(next) {
   } catch {}
 }
 
+const flow = createLoginFlow({
+  getSession: () => session,
+  saveSession,
+  updateAuthUi: () => updateAuthUi(),
+  setStatus: (text, cls) => setStatus(text, cls),
+});
+
 function loadHistory() {
   try {
     const arr = JSON.parse(localStorage.getItem(LS_HIST) || "[]");
@@ -80,17 +76,6 @@ function saveHistory() {
 function effectiveBaseUrl() {
   if (cfg.baseUrl) return cfg.baseUrl.replace(/\/+$/, "");
   return new URL("./v1", window.location.href).toString().replace(/\/+$/, "");
-}
-
-function defaultApiConfigUrl() {
-  return new URL("./api/auth-config", window.location.href).toString();
-}
-
-async function loadAuthConfig() {
-  const res = await fetch(defaultApiConfigUrl(), { headers: { Accept: "application/json" } });
-  if (!res.ok) throw new Error(`认证配置接口返回 HTTP ${res.status}`);
-  authConfig = await res.json();
-  return authConfig;
 }
 
 function escapeHtml(s) {
@@ -212,10 +197,11 @@ function updateAuthUi() {
     const dlg = $("settings-dialog");
     if (dlg && dlg.open) dlg.close();
     const hint = $("login-hint");
-    if (hint) hint.textContent = loginNotice || DEFAULT_LOGIN_HINT;
+    if (hint) hint.textContent = flow.getNotice() || DEFAULT_LOGIN_HINT;
   }
   const savedLabel = $("cfg-user");
   if (savedLabel) savedLabel.textContent = loggedIn ? `已登录：${session.user?.name || ""}（Pocket ID）` : "未登录（Pocket ID）";
+  updateAccessDom(document, flow.getConfig());
 }
 
 function setStatus(text, cls) {
@@ -224,6 +210,7 @@ function setStatus(text, cls) {
 }
 
 async function getAccessToken({ forceRefresh = false } = {}) {
+  const authConfig = flow.getConfig();
   if (!session || !authConfig) return "";
   if (!forceRefresh && isSessionUsable(session)) return session.accessToken;
   if (!session.refreshToken) return "";
@@ -279,86 +266,11 @@ async function refreshStatus() {
   }
 }
 
-async function startLogin() {
-  loginNotice = "";
-  if (!authConfig) {
-    try { await loadAuthConfig(); } catch (err) {
-      loginNotice = `无法加载登录配置：${err.message}`;
-      $("login-hint").textContent = loginNotice;
-      return;
-    }
-  }
-  const redirectUri = buildRedirectUri(window.location);
-  const { codeVerifier, codeChallenge } = await createPkcePair();
-  const state = randomUrlSafe(32);
-  try {
-    sessionStorage.setItem(SS_PKCE, JSON.stringify({ codeVerifier, state, redirectUri }));
-  } catch {
-    $("login-hint").textContent = "当前浏览器禁用了会话存储，无法安全登录。";
-    return;
-  }
-  window.location.assign(buildAuthorizeUrl({
-    authorizationEndpoint: authConfig.authorizationEndpoint,
-    clientId: authConfig.clientId,
-    redirectUri,
-    scopes: authConfig.scopes,
-    state,
-    codeChallenge,
-  }));
-}
-
-async function handleOAuthCallback() {
-  const params = new URLSearchParams(window.location.search);
-  if (!params.has("code") && !params.has("error")) return false;
-  let pending = null;
-  try { pending = JSON.parse(sessionStorage.getItem(SS_PKCE) || "null"); } catch {}
-  const cleanUrl = window.location.pathname;
-  window.history.replaceState({}, document.title, cleanUrl);
-
-  if (params.get("error")) {
-    loginNotice = `Pocket ID 登录失败：${params.get("error_description") || params.get("error")}`;
-    return false;
-  }
-  if (!pending || params.get("state") !== pending.state) {
-    loginNotice = "登录状态校验失败（state 不匹配或已过期），请重新点击登录。";
-    return false;
-  }
-  try {
-    if (!authConfig) await loadAuthConfig();
-    const next = await exchangeCodeForTokens({
-      tokenEndpoint: authConfig.tokenEndpoint,
-      clientId: authConfig.clientId,
-      code: params.get("code"),
-      redirectUri: pending.redirectUri,
-      codeVerifier: pending.codeVerifier,
-    });
-    saveSession(next);
-    try { sessionStorage.removeItem(SS_PKCE); } catch {}
-    return true;
-  } catch (err) {
-    loginNotice = `登录换票失败：${err.message}`;
-    return false;
-  }
-}
-
-async function logout() {
-  if (session && authConfig) {
-    await revokeToken({
-      revocationEndpoint: authConfig.revocationEndpoint,
-      clientId: authConfig.clientId,
-      token: session.refreshToken || session.accessToken,
-    });
-  }
-  saveSession(null);
-  updateAuthUi();
-  setStatus("未登录", "offline");
-}
-
 async function sendText(text) {
   const trimmed = text.trim();
   if (!trimmed || busy) return;
   if (!session) {
-    loginNotice = "请先使用 Pocket ID 登录后再操作。";
+    flow.setNotice("请先使用 Pocket ID 登录后再操作。");
     updateAuthUi();
     setStatus("未登录", "offline");
     return;
@@ -442,8 +354,9 @@ $("btn-clear").addEventListener("click", () => {
   }
 });
 
-$("btn-login").addEventListener("click", startLogin);
-$("btn-logout").addEventListener("click", logout);
+$("btn-login").addEventListener("click", () => flow.startLogin());
+$("btn-register").addEventListener("click", () => flow.startRegistration());
+$("btn-logout").addEventListener("click", () => flow.logout());
 
 const dialog = $("settings-dialog");
 $("btn-settings").addEventListener("click", () => {
@@ -480,12 +393,11 @@ $("btn-save-settings").addEventListener("click", (e) => {
 async function init() {
   updateAuthUi();
   try {
-    await loadAuthConfig();
+    await flow.loadConfig();
   } catch (err) {
-    loginNotice = `认证服务未配置或网关未运行：${err.message}`;
-    $("login-hint").textContent = loginNotice;
+    flow.setNotice(`认证服务未配置或网关未运行：${err.message}`);
   }
-  const exchanged = await handleOAuthCallback();
+  const exchanged = await flow.handleCallback();
   if (!exchanged && session && !isSessionUsable(session)) {
     const token = await getAccessToken({ forceRefresh: true });
     if (!token) saveSession(null);

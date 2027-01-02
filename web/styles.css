@@ -320,6 +320,47 @@ textarea:focus { border-color: rgba(18, 46, 138, 0.45); }
   font-size: 14px;
 }
 
+.access-badge {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.access-badge.local {
+  color: #145c38;
+  background: rgba(29, 122, 76, 0.13);
+  border: 1.5px solid rgba(29, 122, 76, 0.55);
+}
+.access-badge.public {
+  color: #3d4661;
+  background: rgba(61, 70, 97, 0.09);
+  border: 1.5px solid rgba(61, 70, 97, 0.35);
+}
+.register-group {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.register-btn {
+  width: 100%;
+  padding: 10px 16px;
+  font-size: 13.5px;
+  font-weight: 600;
+  font-family: inherit;
+  color: #7a2e00;
+  background: #fff4e0;
+  border: 2px dashed #c96a00;
+  border-radius: 11px;
+  cursor: pointer;
+  transition: background 0.15s ease, transform 0.1s ease;
+}
+.register-btn:hover:not(:disabled) { background: #ffe8c7; }
+.register-btn:disabled { opacity: 0.6; cursor: default; }
+
 [hidden] { display: none !important; }
 
 @media (max-width: 600px) {
