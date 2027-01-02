@@ -32,5 +32,6 @@ for f in gateway-user-service.sh setup-zitadel.mjs setup-logto.mjs; do
 done
 "$SSH_BIN" -o BatchMode=yes "$HOST" "chmod +x '$REMOTE_DIR/scripts/gateway-user-service.sh' && sed -i 's/\r$//' '$REMOTE_DIR/scripts/gateway-user-service.sh' '$REMOTE_DIR/scripts/setup-'*.mjs"
 
-echo "3/3 Restarting user-space gateway on 127.0.0.1:18082 ..."
-"$SSH_BIN" -o BatchMode=yes "$HOST" "TASKMASTER_ALTS_HOME='$REMOTE_DIR' bash '$REMOTE_DIR/scripts/gateway-user-service.sh' restart"
+echo "3/3 Restarting gateway on 127.0.0.1:18082 ..."
+# If systemd owns taskmaster-alts-gateway.service, restart through it (avoid port conflict with unit-managed process).
+"$SSH_BIN" -o BatchMode=yes "$HOST" "if systemctl cat taskmaster-alts-gateway.service >/dev/null 2>&1; then if sudo -n systemctl restart taskmaster-alts-gateway.service 2>/dev/null; then echo 'Restarted via systemd (taskmaster-alts-gateway.service).'; else echo 'NOTE: taskmaster-alts-gateway.service is systemd-managed; run: sudo systemctl restart taskmaster-alts-gateway.service'; fi; else TASKMASTER_ALTS_HOME='$REMOTE_DIR' bash '$REMOTE_DIR/scripts/gateway-user-service.sh' restart; fi"

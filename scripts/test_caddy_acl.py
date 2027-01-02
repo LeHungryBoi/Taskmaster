@@ -96,7 +96,7 @@ def main() -> None:
     # 3. remote_ip ranges identical to /auth/admin + 404 fallback + proxy targets
     assert f"@pidLocalAllowed remote_ip {ADMIN_ALLOWED_RANGES}" in text
     assert "respond 404" in text
-    assert "reverse_proxy http://127.0.0.1:18081" in text
+    assert "reverse_proxy http://127.0.0.1:18082" in text
     assert "reverse_proxy http://127.0.0.1:14111" in text
     assert "file_server" not in text
 

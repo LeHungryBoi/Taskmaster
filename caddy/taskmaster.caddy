@@ -16,6 +16,9 @@
 #     and reload Caddy.
 
 # Taskmaster web client + token-verifying gateway (LM Studio upstream reached via 8G.local).
+# Main site now serves the multi-provider gateway (ZITADEL / Logto / Pocket ID) on 127.0.0.1:18082.
+# The legacy Pocket-ID-only Docker container gateway remains running on 127.0.0.1:18081 as instant
+# rollback (point reverse_proxy back to 18081 and reload).
 taskmaster.eating-shits.dynv6.net {
   encode gzip
 
@@ -25,14 +28,14 @@ taskmaster.eating-shits.dynv6.net {
   @localClient remote_ip 127.0.0.0/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fe80::/10 fd7a:115c:a1e0::/48 2408:8248:602:de00::/64 2408:8248:607:9760::/64
 
   handle @localClient {
-    reverse_proxy http://127.0.0.1:18081 {
+    reverse_proxy http://127.0.0.1:18082 {
       flush_interval -1
       header_up X-Taskmaster-Access-Mode local
     }
   }
 
   handle {
-    reverse_proxy http://127.0.0.1:18081 {
+    reverse_proxy http://127.0.0.1:18082 {
       flush_interval -1
       header_up X-Taskmaster-Access-Mode public
     }

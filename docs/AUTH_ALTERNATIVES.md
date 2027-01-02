@@ -2,14 +2,19 @@
 
 本分支同时集成 **ZITADEL**、**Logto** 与原有的 **Pocket ID** 三种 OIDC 登录方式，提供互相独立的入口以便对比首次注册与 Passkey 绑定体验。
 
-- `feat/pocket-id` 分支保持原样（基线提交 `10371a6`），生产环境 `taskmaster.eating-shits.dynv6.net`（Docker 容器网关 `18081` + Pocket ID 容器 `14111`）未做任何改动。
+- `feat/pocket-id` 分支引用保持原样（基线提交 `10371a6`），Pocket ID 服务容器（`14111`）和原 Docker 网关容器（`127.0.0.1:18081`）仍在运行未动，作为一键回滚目标。
+- **主域名 `https://taskmaster.eating-shits.dynv6.net/` 现在直接展示 ZITADEL / Logto / Pocket ID 三个登录入口**：Caddy 主站 `taskmaster.caddy` 的 `reverse_proxy` 已从 `18081` 切到 `127.0.0.1:18082`（多提供方网关），仓库 `caddy/taskmaster.caddy` 与 `scripts/test_caddy_acl.py` 已同步为 `18082`。
 - 详细方案文档：[ZITADEL](ZITADEL.md)（v4.23.2）、[Logto](LOGTO.md)（v1.47.0）、[Pocket ID](POCKET_ID.md)。
 
 ## 1. 线上可直接体验的入口（均在 cuteboi 运行中）
 
 | 入口 | URL |
 |------|-----|
-| 三方案对比主入口（登录页三张独立卡片） | `https://taskmaster-alts.eating-shits.dynv6.net/` |
+| **主域名（推荐直接刷新/收藏）** | **`https://taskmaster.eating-shits.dynv6.net/`** |
+| ZITADEL 主域名独立入口 | `https://taskmaster.eating-shits.dynv6.net/?provider=zitadel`（直达自动登录用 `?login=zitadel`） |
+| Logto 主域名独立入口 | `https://taskmaster.eating-shits.dynv6.net/?provider=logto`（直达自动登录用 `?login=logto`） |
+| Pocket ID 主域名独立入口 | `https://taskmaster.eating-shits.dynv6.net/?provider=pocketid` |
+| 对比别名入口（同一网关，仍保留可用） | `https://taskmaster-alts.eating-shits.dynv6.net/` |
 | ZITADEL 独立入口（选中 ZITADEL 卡片） | `https://taskmaster-alts.eating-shits.dynv6.net/?provider=zitadel` |
 | ZITADEL 直达登录（自动跳转 IdP 登录页） | `https://taskmaster-alts.eating-shits.dynv6.net/?login=zitadel` |
 | Logto 独立入口（选中 Logto 卡片） | `https://taskmaster-alts.eating-shits.dynv6.net/?provider=logto` |
@@ -36,7 +41,7 @@ Caddy `taskmaster-alts.caddy` 与 `taskmaster.caddy` 使用同一组 `remote_ip`
 
 | 组件 | 监听地址 | 目录 / 生命周期脚本 |
 |------|----------|---------------------|
-| 对比版网关（本分支代码） | `127.0.0.1:18082`（`node server/index.js`） | `/home/fatty/data/taskmaster-alts/`（`.env` 0600），脚本 `scripts/gateway-user-service.sh`（支持 `start\|stop\|restart\|status`） |
+| 对比版网关（本分支代码，主域名后端） | `127.0.0.1:18082`（`node server/index.js`） | `/home/fatty/data/taskmaster-alts/`（`.env` 0600）。由系统 systemd 单元 `taskmaster-alts-gateway.service` 托管（`Restart=always`、已 `enable` 开机自启）。ZITADEL 与 Logto 也有对应 systemd 单元 `taskmaster-zitadel.service`、`taskmaster-logto.service`（oneshot 调各自 user-service 脚本，已 enable 且 active）。 |
 | ZITADEL API（h2c） | `127.0.0.1` / `*:14121`（实例按 Host 校验） | `/home/fatty/data/zitadel/`，脚本 `scripts/zitadel-user-service.sh`（`all\|pg\|api\|login`） |
 | ZITADEL Login V2（Next.js） | `127.0.0.1:14122` | 同上 |
 | ZITADEL PostgreSQL 17 | `127.0.0.1:15432` | `~/data/zitadel/pg`（`pgsql-root` 存解包二进制） |
@@ -82,6 +87,7 @@ Caddy `taskmaster-alts.caddy` 与 `taskmaster.caddy` 使用同一组 `remote_ip`
 
 ## 6. 回滚 / 停用对比入口（不影响生产 Pocket ID）
 
-- 临时下线对比网页：把 `/home/fatty/data/caddy/data/taskmaster-caddy/taskmaster-alts.caddy` 移出 `*.caddy`（改名 `.disabled`）后运行 `reload-caddy-import.sh`，再 `bash ~/data/taskmaster-alts/scripts/gateway-user-service.sh stop`。
-- 单独停用某个 IdP 入口：把对应 `zitadel.caddy` 或 `logto.caddy` 移出 Caddy import 目录并 `reload-caddy-import.sh`（已签发的证书仍保留，不影响 Memos 与 Pocket ID 生产站）。
+- **主域名一键回滚到原 Pocket ID Docker 网关（`18081`）**：原 `taskmaster.caddy` 备份在 `~/data/taskmaster/backups/taskmaster.caddy.18081-backup-*`。把 `caddy/taskmaster.caddy` 的 `reverse_proxy http://127.0.0.1:18082` 改回 `18081`（或恢复备份到 `/home/fatty/data/caddy/data/taskmaster-caddy/taskmaster.caddy`）后运行 `bash ~/data/taskmaster/scripts/reload-caddy-import.sh` 即可（`18081` 上的 `taskmaster-gateway` Docker 容器一直在运行）。注意原 `18081` 容器内的旧 `web/app.js` 存在漏 import `checkBackend`/`runChatTurn` 的旧 bug。
+- 重启对比网关（systemd）：`sudo systemctl restart taskmaster-alts-gateway.service`（`deploy-alts.sh` 检测到 systemd 托管时也会优先走 `sudo -n systemctl restart`）。
+- 单独停用某个新 IdP 入口：把对应 `zitadel.caddy` 或 `logto.caddy` 移出 Caddy import 目录并 `reload-caddy-import.sh`（不影响 Memos 与 Pocket ID 主站登录按钮）。
 - 回滚仓库代码分支：`git switch feat/pocket-id`（其引用始终指向 `10371a6`）。
