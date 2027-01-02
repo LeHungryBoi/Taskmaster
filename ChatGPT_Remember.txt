@@ -12,3 +12,11 @@ ChatGPT Remember — Android Agent Template
 
 語音輸入提醒
 使用者常用豆包語音輸入；英文單字中的字母 R 有時會被辨識成數字 2 或中文「二／兩」。遇到技術語境時，應先依上下文判斷是否原本是 R，不要直接照字面解讀。
+
+Taskmaster authentication alternatives (2027-01-02)
+
+Pocket ID is currently integrated, but the user is not fully satisfied with its first-time account / Passkey enrollment UX and wants to keep alternatives on the shortlist. Revisit these two before committing to Pocket ID long-term:
+- ZITADEL: https://github.com/zitadel/zitadel — broader identity platform; supports passkeys, MFA, SSO, organizations, and more.
+- Logto: https://github.com/logto-io/logto — developer-focused user authentication for apps, with self-service signup and account-management flows.
+
+Compare actual self-hosted setup, user signup / Passkey enrollment UX, operational complexity, and licensing before recommending a migration. Do not assume the current Pocket ID integration is broken; the concern is user experience and unclear account/passkey enrollment.
