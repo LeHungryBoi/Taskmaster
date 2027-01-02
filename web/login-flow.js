@@ -1,5 +1,5 @@
 // Browser auth/login flow controller: auth-config fetch, OIDC PKCE redirect/callback,
-// local-only passkey registration redirect, and logout revocation. No top-level side effects.
+// local-only passkey registration in a new tab, and logout revocation. No top-level side effects.
 
 import {
   createPkcePair,
@@ -61,20 +61,41 @@ export function createLoginFlow({ getSession, saveSession, updateAuthUi, setStat
     }));
   }
 
+  let registrationInFlight = false;
+
   async function startRegistration() {
     if (authConfig?.accessMode !== "local") { // JS guard: never rely on button visibility alone
       loginNotice = "当前为公网访问，Passkey 注册仅限本地网络使用。";
       return updateAuthUi();
     }
+    if (registrationInFlight) return;
+    registrationInFlight = true;
     const btn = doc.getElementById("btn-register");
-    btn.disabled = true;
+    // Open synchronously inside the click user-activation window so popup blockers allow it.
+    const tab = win.open("about:blank", "_blank");
+    if (!tab) {
+      registrationInFlight = false;
+      loginNotice = "浏览器拦截了新标签页，请允许弹出窗口后重试。";
+      hint(loginNotice);
+      return;
+    }
+    try { tab.opener = null; } catch {}
+    if (btn) btn.disabled = true;
     loginNotice = "";
     try {
-      win.location.assign(await requestLocalRegistration({ authConfig, pageHref: win.location.href }));
+      const registerUrl = await requestLocalRegistration({
+        authConfig,
+        pageHref: win.location.href,
+        fetchImpl: (...args) => win.fetch(...args),
+      });
+      tab.location.replace(registerUrl);
     } catch (err) {
+      try { tab.close(); } catch {}
       loginNotice = `Passkey 注册入口暂不可用：${err.message}`;
       hint(loginNotice);
-      btn.disabled = false;
+    } finally {
+      registrationInFlight = false;
+      if (btn) btn.disabled = false;
     }
   }
 

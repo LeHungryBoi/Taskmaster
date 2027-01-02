@@ -8,9 +8,10 @@ import { classifyAccessMode, isLoopbackAddress } from "../server/access.js";
 import { readConfig } from "../server/config.js";
 import { accessViewModel, applyAccessView, localRegisterEndpoint, requestLocalRegistration } from "../web/access-ui.js";
 import { mintLocalRegisterUrl, buildRegisterUrl } from "../server/local-register.js";
+import { createLoginFlow } from "../web/login-flow.js";
 
 function fakeEl() {
-  return { hidden: false, textContent: "", className: "", attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
+  return { hidden: false, disabled: false, textContent: "", className: "", attrs: {}, setAttribute(k, v) { this.attrs[k] = v; } };
 }
 
 async function main() {
@@ -122,6 +123,71 @@ async function main() {
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
+
+  // 7. startRegistration opens a new tab synchronously and never navigates the Taskmaster tab
+  const localCfg = { accessMode: "local", allowRegistration: true, issuer: "https://pocketid.example" };
+  const expectedRegUrl = "https://pocketid.example/lc/tok?redirect=%2Fsignup%2Fadd-passkey";
+  function harness({ blockPopup = false, regFetch }) {
+    const hintEl = fakeEl(), btn = fakeEl();
+    const calls = { open: [], replaced: [], assigned: [], closed: 0, regFetch: 0 };
+    const fakeTab = {
+      opener: "initial",
+      closed: false,
+      location: { replace: (u) => calls.replaced.push(u) },
+      close() { calls.closed += 1; this.closed = true; },
+    };
+    const win = {
+      location: { href: "https://taskmaster.example/", assign: (u) => calls.assigned.push(u) },
+      open: (...args) => {
+        calls.open.push({ args, beforeFetch: calls.regFetch === 0 });
+        return blockPopup ? null : fakeTab;
+      },
+      fetch: async (url) => {
+        if (String(url).endsWith("/api/auth-config")) return { ok: true, json: async () => localCfg };
+        calls.regFetch += 1;
+        return regFetch();
+      },
+    };
+    const doc = { title: "Taskmaster", getElementById: (id) => (id === "login-hint" ? hintEl : id === "btn-register" ? btn : null) };
+    const flow = createLoginFlow({ getSession: () => null, saveSession() {}, updateAuthUi() {}, setStatus() {}, win, doc });
+    return { flow, calls, hintEl, btn, fakeTab };
+  }
+
+  // Success: sync window.open before fetch resolves, opener severed, replace in new tab only, double-click guarded
+  let releaseJson;
+  const pendingJson = new Promise((r) => { releaseJson = r; });
+  const okH = harness({ regFetch: async () => ({ ok: true, status: 200, json: () => pendingJson }) });
+  await okH.flow.loadConfig();
+  const firstP = okH.flow.startRegistration();
+  const secondP = okH.flow.startRegistration(); // concurrent click while fetch pending
+  assert.equal(okH.calls.open.length, 1, "double-click spawns only one tab");
+  assert.equal(okH.calls.open[0].beforeFetch, true, "window.open called synchronously before fetch");
+  assert.deepEqual(okH.calls.open[0].args, ["about:blank", "_blank"]);
+  assert.equal(okH.fakeTab.opener, null, "opener severed against reverse tabnabbing");
+  assert.equal(okH.btn.disabled, true, "button disabled while minting");
+  releaseJson({ registerUrl: expectedRegUrl });
+  await Promise.all([firstP, secondP]);
+  assert.deepEqual(okH.calls.replaced, [expectedRegUrl]);
+  assert.deepEqual(okH.calls.assigned, [], "Taskmaster tab never navigates away");
+  assert.equal(okH.btn.disabled, false);
+
+  // Error: blank tab closed, error surfaced, button re-enabled, original tab stays
+  const errH = harness({ regFetch: async () => ({ ok: false, status: 502, json: async () => ({}) }) });
+  await errH.flow.loadConfig();
+  await errH.flow.startRegistration();
+  assert.equal(errH.calls.closed, 1, "blank tab closed on error");
+  assert.deepEqual(errH.calls.replaced, []);
+  assert.deepEqual(errH.calls.assigned, []);
+  assert.match(errH.hintEl.textContent, /Passkey 注册入口暂不可用/);
+  assert.equal(errH.btn.disabled, false);
+
+  // Popup blocked: no fetch, clear notice, button stays enabled
+  const blockH = harness({ blockPopup: true, regFetch: async () => ({ ok: true, status: 200, json: async () => ({ registerUrl: expectedRegUrl }) }) });
+  await blockH.flow.loadConfig();
+  await blockH.flow.startRegistration();
+  assert.equal(blockH.calls.regFetch, 0, "no OAT minted when popup blocked");
+  assert.match(blockH.hintEl.textContent, /新标签页/);
+  assert.equal(blockH.btn.disabled, false);
 
   console.log("ALL access classification and access-ui unit tests passed.");
 }
