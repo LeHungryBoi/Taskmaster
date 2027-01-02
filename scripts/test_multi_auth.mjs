@@ -87,7 +87,7 @@ async function main() {
     assert.equal(locCfg.providers.pocketid.allowRegistration, false);
 
     // Public register-local for zitadel -> 404; unknown provider local -> 404; origin mismatch -> 502
-    assert.equal((await fetch(`${gwBase}/api/register-local`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider: "zitadel" }) })).status, 404);
+    assert.equal((await fetch(`${gwBase}/api/register-local`, { method: "POST", headers: { "Content-Type": "application/json", "X-Taskmaster-Access-Mode": "public" }, body: JSON.stringify({ provider: "zitadel" }) })).status, 404);
     const regOk = await fetch(`${gwBase}/api/register-local`, {
       method: "POST", headers: { "Content-Type": "application/json", "X-Taskmaster-Access-Mode": "local" }, body: JSON.stringify({ provider: "zitadel" }),
     });
@@ -99,7 +99,7 @@ async function main() {
     assert.equal((await fetch(`${gwBase}/api/register-local`, { method: "POST", headers: { "X-Taskmaster-Access-Mode": "local" } })).status, 503);
 
     // /v1 token from zitadel passes multi verifier and reaches LM Studio with server API key only
-    const lmRes = await fetch(`${gwBase}/v1/models`, { headers: { Authorization: "Bearer z-token-abc" } });
+    const lmRes = await fetch(`${gwBase}/v1/models`, { headers: { Authorization: `Bearer ${mkJwt("https://zitadel.example")}` } });
     assert.equal(lmRes.status, 200);
     assert.equal(lmHits[0], "Bearer sk-lm-server-secret");
 
@@ -146,7 +146,13 @@ async function main() {
     };
     let revoked = null;
     const origFetch = globalThis.fetch;
-    globalThis.fetch = async (u, opts) => { revoked = { u, body: String(opts.body) }; return { ok: true }; };
+    globalThis.fetch = async (u, opts) => {
+      if (String(u).includes("/token")) {
+        return { ok: true, status: 200, text: async () => { exchangedAt = u; return JSON.stringify({ access_token: fakeIdToken, refresh_token: "rt-logto", id_token: fakeIdToken, expires_in: 3600 }); } };
+      }
+      revoked = { u, body: String(opts.body) };
+      return { ok: true, status: 200, text: async () => "" };
+    };
     try {
       const flow = createLoginFlow({ getSession: () => session, saveSession: (s) => { session = s; }, updateAuthUi() {}, setStatus() {}, win: fakeWin, doc: { title: "T", getElementById: () => null } });
       await flow.startLogin("logto");

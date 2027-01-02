@@ -19,8 +19,15 @@ import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { readLogtoConfig, createLogtoProvider } from "../server/logto.js";
-const DEFAULT_CALLBACKS = ["https://taskmaster.eating-shits.dynv6.net/", "http://localhost:8080/"];
-const DEFAULT_LOGOUT_CALLBACKS = ["https://taskmaster.eating-shits.dynv6.net/"];
+const DEFAULT_CALLBACKS = [
+  "https://taskmaster.eating-shits.dynv6.net/",
+  "https://taskmaster-alts.eating-shits.dynv6.net/",
+  "http://localhost:8080/",
+];
+const DEFAULT_LOGOUT_CALLBACKS = [
+  "https://taskmaster.eating-shits.dynv6.net/",
+  "https://taskmaster-alts.eating-shits.dynv6.net/",
+];
 const DEFAULT_RESOURCE = "https://taskmaster-api.local";
 const DEFAULT_SCOPES = "openid profile email offline_access";
 const APP_NAME = "Taskmaster Web Logto";

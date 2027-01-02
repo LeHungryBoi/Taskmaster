@@ -18,8 +18,12 @@ ssh "$HOST" "mkdir -p '$REMOTE_DIR/server' '$REMOTE_DIR/web' '$REMOTE_DIR/script
 
 echo "2/3 Uploading server/ and web/ ..."
 tar -C "$ROOT" --exclude='__pycache__' -cf - server web | ssh "$HOST" "tar -C '$REMOTE_DIR' -xf -"
-scp -q "$ROOT/scripts/gateway-user-service.sh" "$HOST:$REMOTE_DIR/scripts/gateway-user-service.sh"
-ssh "$HOST" "chmod +x '$REMOTE_DIR/scripts/gateway-user-service.sh' && sed -i 's/\r$//' '$REMOTE_DIR/scripts/gateway-user-service.sh'"
+for f in gateway-user-service.sh setup-zitadel.mjs setup-logto.mjs; do
+  if [ -f "$ROOT/scripts/$f" ]; then
+    cat "$ROOT/scripts/$f" | ssh "$HOST" "cat > '$REMOTE_DIR/scripts/$f'"
+  fi
+done
+ssh "$HOST" "chmod +x '$REMOTE_DIR/scripts/gateway-user-service.sh' && sed -i 's/\r$//' '$REMOTE_DIR/scripts/gateway-user-service.sh' '$REMOTE_DIR/scripts/setup-'*.mjs"
 
 echo "3/3 Restarting user-space gateway on 127.0.0.1:18082 ..."
 ssh "$HOST" "TASKMASTER_ALTS_HOME='$REMOTE_DIR' bash '$REMOTE_DIR/scripts/gateway-user-service.sh' restart"

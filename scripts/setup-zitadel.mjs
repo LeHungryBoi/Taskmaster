@@ -112,8 +112,15 @@ export async function provisionZitadel(opts = {}, { fetchImpl = fetch } = {}) {
   const username = opts.username || process.env.ZITADEL_REGISTER_USERNAME || "master";
   const email = opts.email || process.env.ZITADEL_REGISTER_EMAIL || "master@zitadel.local";
   const clientName = opts.clientName || "Taskmaster";
-  const redirectUris = opts.redirectUris || ["https://taskmaster.eating-shits.dynv6.net/", "http://localhost:8080/"];
-  const postLogoutRedirectUris = opts.postLogoutRedirectUris || ["https://taskmaster.eating-shits.dynv6.net/"];
+  const redirectUris = opts.redirectUris || [
+    "https://taskmaster-alts.eating-shits.dynv6.net/",
+    "https://taskmaster.eating-shits.dynv6.net/",
+    "http://localhost:8080/",
+  ];
+  const postLogoutRedirectUris = opts.postLogoutRedirectUris || [
+    "https://taskmaster-alts.eating-shits.dynv6.net/",
+    "https://taskmaster.eating-shits.dynv6.net/",
+  ];
 
   const patFile = opts.patFile || process.env.ZITADEL_PAT_FILE || path.join(baseDir, "bootstrap", "login-client.pat");
   const pat = String(opts.pat || process.env.ZITADEL_PAT || readTrim(patFile)).trim();
