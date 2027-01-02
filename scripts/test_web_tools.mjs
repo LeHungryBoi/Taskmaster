@@ -1,11 +1,12 @@
 // Node integration test for the browser's actual ES modules (web/tools.js + web/llm.js).
 // Usage: node scripts/test_web_tools.mjs [baseUrl] [token]
+// Pass LMSTUDIO_API_KEY in the environment instead of argv to avoid exposing it on the command line.
 
 import { runChatTurn } from "../web/llm.js";
 import { executeTool } from "../web/tools.js";
 
 const baseUrl = (process.argv[2] || "http://127.0.0.1:1234/v1").replace(/\/+$/, "");
-const token = process.argv[3] || "";
+const token = process.argv[3] || process.env.LMSTUDIO_API_KEY || "";
 
 // Deterministic unit checks first
 const fixed = () => 0.0; // always roll minimum (1)

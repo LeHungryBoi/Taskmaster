@@ -5,95 +5,112 @@
 
 ## 1. 整体架构
 
+当前认证方案为 **Pocket ID（passkey）+ 零依赖令牌校验网关**，详见 [`docs/POCKET_ID.md`](docs/POCKET_ID.md)。
+
 ```text
-手机浏览器 (蜂窝数据 / 外网 IPv6)
-  |  HTTPS 443
+浏览器（手机 / 电脑）
+  |  HTTPS（Caddy cutover 后）或 SSH 本地端口转发（loopback 测试）
   v
-https://eating-shits.dynv6.net/taskmaster/        Caddy file_server（静态网页）
-https://eating-shits.dynv6.net/taskmaster/v1/*    Caddy 检查 Bearer -> 127.0.0.1:18080
-                                                        |
-                   SSH 反向隧道（cuteboi 127.0.0.1:18080 -> Windows 127.0.0.1:1234）
-                                                        v
-Windows GPU 主机：LM Studio（Granite 4.0 H Tiny，granite-tiny，仅监听 127.0.0.1:1234）
+Taskmaster 网关 server/index.js（跑在 cuteboi 的 taskmaster-gateway 容器，host 网络，监听 127.0.0.1:18081）
+  |  1) 用 Pocket ID JWKS 验证 access token（签发者为 127.0.0.1:14111 的 Pocket ID 容器）
+  |  2) 服务端注入 LMSTUDIO_API_KEY（来自 ~/data/taskmaster/.env，0600）
+  v
+http://8G.local:1234/v1  --(cuteboi mDNS 解析 8G.local)-->  Windows LM Studio（0.0.0.0:1234，API key 必填）
 ```
 
-- **Windows GPU 主机**：运行 LM Studio，模型 `Huihui-granite-4.0-h-tiny-abliterated.i1-Q4_K_S`（API 标识 `granite-tiny`），只监听 `127.0.0.1:1234`，不开放局域网/公网监听，Windows 上也不开入站端口、不装 Tailscale/DDNS-Go。
-- **cuteboi**：Debian 13（trixie）Linux 主机，主机名 `cuteboi`，用户 `fatty`（有 sudo 权限）。有公网域名 `eating-shits.dynv6.net`（只有 AAAA 记录，由本机 `ddns-go` 容器维护），公网 HTTPS 由 Caddy 终止。`/etc/ssh/sshd_config.d/port.conf` 把 SSH 改在 TCP 222。
-- **Taskmaster 仓库**：`LeHungryBoi/Taskmaster`，默认分支 `main`。静态网页在 `web/`，部署/配对脚本在 `scripts/`，契约文档在 `docs/`，本说明在根目录。
-- **隧道方向**：Windows 上的 `ssh.exe` 主动出站连接 `eating-shits.dynv6.net:222`，建立 `-R 127.0.0.1:18080:127.0.0.1:1234`。cuteboi 不需要解析或连接 Windows 的 IP；Windows 局域网 IP 变化不影响隧道，也不要在脚本里写死任何局域网 IP。
-- **cuteboi 侧公网端口**：`/etc/nftables.conf` 的 `inet hostfw` input 链原先只对公网放行 80/443、RustDesk、VPN；2027-01-02 已增加 `tcp dport 222 accept` 供 Windows 反向隧道连接（cuteboi 的 sshd 目前仍允许密码登录，建议后续改为仅公钥认证）。
+- **Windows GPU 主机**：运行 LM Studio，模型 `Huihui-granite-4.0-h-tiny-abliterated-i1`（API 标识 `granite-tiny`）。已开启局域网服务（`0.0.0.0:1234`）并启用 **API Key** 验证；Windows 不装 DDNS-Go、Taskmaster 不用 Tailscale。
+- **cuteboi → Windows 发现方式**：cuteboi 通过局域网 **mDNS 主机名 `8G.local`**（`avahi-daemon` + `libnss-mdns` 原生已装已配）找到 Windows 当前 IPv4，不写死局域网 IP；Windows IP 变化自动跟随。
+- **cuteboi**：Debian 13（trixie），用户 `fatty`（sudo 组成员）。公网域名 `eating-shits.dynv6.net`（dynv6.com 免费 zone，只有 AAAA，由本机 `ddns-go` 容器维护），公网 HTTPS 由 Caddy 终止。SSH 在 TCP 222。
+- **反向隧道状态**：旧的 `TaskmasterReverseTunnel` 计划任务与 `127.0.0.1:18080` 隧道当前**未运行**；`scripts/taskmaster-tunnel.ps1` 仅作为备用方案保留。
 
 ## 2. Taskmaster 在 cuteboi 上的部署
 
-### 2.1 目录（按 `~/data/<project>/` 约定）
+### 2.1 目录（全部在 `/home/fatty/data/taskmaster/` 内）
 
 ```text
 /home/fatty/data/taskmaster/
-├── web/                  # 静态网页源（规范位置）
-│   ├── index.html
-│   ├── styles.css
-│   ├── app.js            # 仅 UI/DOM/localStorage
-│   ├── llm.js            # OpenAI 兼容请求 + 工具调用循环
-│   ├── tools.js          # roll_dice schema/执行、SYSTEM_PROMPT
-│   └── package.json      # {"type":"module"}，供 Node 测试导入
-├── scripts/
-│   ├── deploy-cuteboi.sh # sudo 运行：同步 web、写 Caddyfile、重载 Caddy、写本目录 MAINTENANCE.md、生成配对二维码
-│   ├── pair.mjs          # 读取 token 文件，输出终端二维码 + 可选 SVG
-│   └── qr.mjs            # 零依赖 QR 编码器（byte 模式、ECC L、版本 1-5，最大 106 字节）
-├── token                 # Bearer token，0600，不进 git
-├── pairing.svg           # 手机配对二维码，0600（含 token）
-└── MAINTENANCE.md        # 项目级维护说明（由 deploy-cuteboi.sh 生成）
+├── web/                  # 静态网页源（index.html, styles.css, app.js, auth.js, llm.js, tools.js）
+├── server/               # 零依赖 Node 网关（index.js, app.js, config.js, jwt-verifier.js, upstream.js, static-files.js）
+├── docker-compose.yml    # 两服务 Compose（pocket-id + taskmaster-gateway，host 网络，restart: unless-stopped）
+├── Dockerfile            # node:22-slim 网关镜像（含 libnss-mdns 解析 8G.local；仅 COPY server/ 与 web/）
+├── .dockerignore         # 排除 .env*、pocket-id/、backups/ 等，禁止密钥进镜像
+├── scripts/              # deploy-compose.sh, rollback-docker.sh, setup-pocket-id.mjs, pocketid-user-service.sh（旧模式/回滚）等
+├── pocket-id/            # ./pocket-id 挂载为容器 /pocket-id-data；pocket-id.env（0600，含密钥）、db/、uploads/（bin/ 为旧宿主二进制）
+├── .env                  # LMSTUDIO_API_KEY + LMSTUDIO_BASE_URL + POCKET_ID_ISSUER / CLIENT_ID / INTERNAL_URL（0600，只读挂载到 /app/.env）
+├── run/                  # 旧 PID 模式 PID 文件与 last-caddy-backup
+├── logs/                 # 旧 PID 模式 pocket-id.log / gateway.log（Compose 模式用 docker compose logs）
+├── backups/              # 按日期/用途命名的配置备份（如 2027-01-02-pocket-id-prep/）
+└── MAINTENANCE.md        # 项目级维护说明
 ```
 
-Caddy 容器只挂载了 `~/data/caddy`，因此 `deploy-cuteboi.sh` 会把 `web/` 同步复制到 Caddy 实际托管目录：
+- 不再把 `web/` 放到 Caddy 的 `/home/fatty/data/caddy/data/taskmaster/` 静态目录直接对外服务（那样会绕过令牌校验）；Caddy 只反向代理到网关端口。
 
-```text
-/home/fatty/data/caddy/data/taskmaster/   # 宿主机路径
-/data/taskmaster                          # Caddy 容器内路径
+### 2.2 Caddy 配置（独立文件 + 一行 `import`，与 Memos 完全隔离）
+
+- Taskmaster 的全部 Caddy 配置只放在一个独立文件 **`caddy/taskmaster.caddy`**（仓库规范源，cuteboi 上主副本在 `~/data/taskmaster/caddy/taskmaster.caddy`，生效位置在宿主 `/home/fatty/data/caddy/data/taskmaster-caddy/taskmaster.caddy` → 容器内 `/data/taskmaster-caddy/taskmaster.caddy`）。
+- 主 `Caddyfile` 原有 `eating-shits.dynv6.net`（Memos）和 `/auth/admin` ACL **内容一字不改**，只在顶层加一行：`import /data/taskmaster-caddy/*.caddy`。复用容器已有的 `/data` 挂载（宿主 `./data` → `/data`），**不改 `docker-compose.yml`、不加挂载、不重建容器**。
+- 文件内是两个独立主机名站点（**不能在这里再写 `eating-shits.dynv6.net`**，Caddy 会因 `ambiguous site definition` 拒绝）：
+  - `taskmaster.eating-shits.dynv6.net` → `http://127.0.0.1:18081`（网关，负责登录页静态资源与 `/v1` 令牌校验）。按 `@localClient remote_ip`（与 `@pidLocalAllowed` 同一组内网白名单）互斥分流：`header_up X-Taskmaster-Access-Mode local` 或 `public` 覆盖后传给网关，供 `/api/auth-config` 和仅内网可用的 `POST /api/register-local` 判定本机来源。
+  - `pocketid.eating-shits.dynv6.net` → `http://127.0.0.1:14111`（Pocket ID），注册相关路径（`/signup*`、`/st/*`、`/settings/account`、`/api/webauthn/register*`、`/api/webauthn/reauthenticate`、`/api/webauthn/credentials*`、`/api/signup*`）及管理后台（`/settings/admin*`、`/api/admin*`）受与 `/auth/admin` 相同的 `remote_ip` 内网白名单保护，公网返回 `404`；登录路径公网开放。详见 `docs/POCKET_ID.md` §2.1 与 §6。
+- nftables **不需要改动**（公网只访问 Caddy 已在监听的 80/443，Pocket ID 和网关只监听 `127.0.0.1`）。
+- 一旦上述一次性目录与 `import` 行就位，后续 `fatty` **无需 root** 就能改 `.caddy` 并用 `reload-caddy-import.sh`（admin API `127.0.0.1:2019` `/adapt`+`/load`，自动备份旧 JSON 配置）重载；回滚用 `rollback-caddy-pocketid.sh`（把 `taskmaster.caddy` 改名移出 `*.caddy` 通配再重载，主 Caddyfile 完全不动；通配匹配 0 个文件是合法的）。
+- **当前已正式上线生效**：两个子域名的 CNAME 已通过 dynv6 v2 API 建好（均指向 `eating-shits.dynv6.net`），主 `Caddyfile` 第 39 行已有 `import /data/taskmaster-caddy/*.caddy`（原内容除多一个空行外字节不变，改前备份在 `~/data/taskmaster/backups/20270102-133400-before-caddy-import/`）。两个新域名均已拿到真实 Let's Encrypt 证书。Pocket ID `APP_URL` 已切为 `https://pocketid.eating-shits.dynv6.net`，Taskmaster 公网入口为 `https://taskmaster.eating-shits.dynv6.net/`。已实测普通用户 `fatty` 执行 `reload-caddy-import.sh` 和 `rollback-caddy-pocketid.sh` 回滚/恢复成功且 Memos 全程 200。注意 `@pidLocalAllowed` 在 `/auth/admin` 网段基础上额外加了当前家庭 IPv6 前缀 `2408:8248:607:9760::/64`，否则家用 IPv6 访问注册页会被误拦成 404。
+
+### 2.3 Pocket ID 与 passkey（替代旧的 Bearer token + 二维码配对）
+
+- 用户在网页点击「使用 Pocket ID 登录」，浏览器走 OIDC Authorization Code + PKCE（Public 客户端，无 secret）；`web/login-flow.js`（由 `web/app.js` 调用）处理回调换票、refresh token 轮换和登录/注册跳转。
+- 登录页与登录后顶栏显示 `本地访问 · Local` / `公网访问 · Public` 徽标（来自 `/api/auth-config` 的 `accessMode`）。仅当内网且网关持有 Pocket ID `STATIC_API_KEY`（默认自动读同目录 `pocket-id/pocket-id.env`，也可用 `POCKET_ID_API_KEY` 覆盖，仅服务端使用）时，`allowRegistration` 为 `true` 并显示琥珀色虚线边框的「注册 Passkey（仅本地 Local）」按钮；公网隐藏且服务端 `POST /api/register-local` 返回 404。点击后为 `POCKET_ID_REGISTER_USERNAME`（默认 `master`）铸造 30 分钟一次性登录链接 `/lc/<token>?redirect=/signup/add-passkey`，在内网完成绑定后回主页登录；`allowUserSignups` 仍为 `disabled`。
+- 网页持有 Pocket ID access token 调网关 `/v1/*`；网关在服务端用 JWKS 验签后注入 `LMSTUDIO_API_KEY` 转发给 LM Studio。浏览器和 git 中都没有 `LMSTUDIO_API_KEY`。
+- 旧 `pair.mjs` / `qr.mjs` 与 `~/data/taskmaster/token` 静态令牌流程已被替代，不再由部署脚本生成。
+- 重新部署代码（Docker Compose 模式，仓库已就绪；cuteboi 现场迁移需先让 `fatty` 有 Docker 权限：`sudo usermod -aG docker fatty` 后重开 SSH，或用 `sudo` 执行 docker 命令）：
+
+```bash
+# 从 Windows 先通过 SSH（端口 222）同步 web/、server/、scripts/、docker-compose.yml、Dockerfile、.dockerignore 到 ~/data/taskmaster/
+# （不要覆盖远端生产 .env 和 pocket-id/ 数据目录）
+cd ~/data/taskmaster && bash scripts/deploy-compose.sh
+# 若 caddy/taskmaster.caddy 有改动（例如 header_up 访问模式头），必须再热重载 Caddy：
+bash ~/data/taskmaster/scripts/reload-caddy-import.sh
 ```
 
-### 2.2 Caddy 路由
+`deploy-compose.sh` 会先拉取 Pocket ID 镜像并构建网关镜像（失败不影响旧服务），再停旧 PID 进程、备份 `db/`/`uploads/`/`pocket-id.env`/`.env` 到 `backups/<timestamp>-pre-docker/`、确认 14111/18081 端口空闲后 `docker compose up -d` 并做回环健康检查。详见 `docs/POCKET_ID.md` §4.1。
 
-`~/data/caddy/Caddyfile` 中由部署脚本维护 `# BEGIN TASKMASTER WEB` … `# END TASKMASTER WEB` 块：
+- 服务管理与回滚：
 
-- `redir /taskmaster /taskmaster/`
-- `/taskmaster/v1/*`：`uri strip_prefix /taskmaster`，检查 `Authorization: Bearer <token>`（token 从 `~/data/taskmaster/token` 读取后写入配置）；匹配则反代到 `http://127.0.0.1:18080`（`flush_interval -1`），否则返回 **401**。
-- `/taskmaster/*`：`root * /data/taskmaster` + `file_server`。
-- 其余路径仍走原有 Memos 反代 `handle { reverse_proxy 127.0.0.1:5230 }`；`/auth/admin` 访问控制不变。
+```bash
+# Compose 模式（未入 docker 组时加 sudo）
+cd ~/data/taskmaster
+docker compose ps / logs --tail=100 / restart all
 
-### 2.3 令牌与手机配对
+# 回滚到宿主二进制（docker compose down 保留数据，再启动旧用户态进程；切勿同时运行两边）
+bash ~/data/taskmaster/scripts/rollback-docker.sh
 
-- Bearer token 只保存在 `~/data/taskmaster/token`（0600），不在仓库、命令行参数或文档中出现。
-- `node ~/data/taskmaster/scripts/pair.mjs --token-file ~/data/taskmaster/token --svg ~/data/taskmaster/pairing.svg` 生成配对二维码，内容是 `https://eating-shits.dynv6.net/taskmaster/#token=<token>`。手机扫码后网页把 token 存入 `localStorage`，并立即用 `history.replaceState` 去掉地址栏中的 fragment；fragment 不会进入 HTTP 请求或 Caddy 访问日志。
-- 重新部署：`sudo bash ~/data/taskmaster/scripts/deploy-cuteboi.sh`（需在 `fatty` 会话下用 sudo 执行，以便脚本通过 `SUDO_USER` 识别 home）。
-- 更换 token：删除 `~/data/taskmaster/token` 后重新部署，重新生成二维码；旧手机需重新扫码。
+# 旧 PID 模式（仅未迁移或回滚后使用）
+bash ~/data/taskmaster/scripts/pocketid-user-service.sh status
+bash ~/data/taskmaster/scripts/deploy-cuteboi.sh   # 检测到 Compose 容器在跑时会跳过 PID 重启
+```
 
-### 2.4 Windows 侧隧道
+### 2.4 LM Studio 常用命令（Windows）
 
-- 脚本：仓库 `scripts/taskmaster-tunnel.ps1`。
-- 计划任务：`TaskmasterReverseTunnel`（当前用户登录时自动启动，无需管理员权限）；安装/卸载用 `-InstallStartup` / `-UninstallStartup`。
-- 默认连接 `eating-shits.dynv6.net:222`（用户 `fatty`），可用 `-CuteboiHost` 覆盖。循环检测并启动 LM Studio：默认从 `$env:LMS_EXE`、`%LOCALAPPDATA%\LM Studio\...\lms.exe` 或 `D:\AI\LM Studio\resources\app\.webpack\lms.exe` 查找。
-- LM Studio 实际安装：`D:\AI\LM Studio`（`lms.exe` 在 `resources\app\.webpack\`），模型目录 `D:\AI\models`。常用命令：
+- LM Studio 安装目录：`D://AI//LM Studio`（`lms` 在 PATH 中，也可直接调 `D://AI//LM Studio\resources\app\.webpack\lms.exe`）；模型目录 `D://AI//models`。
 
 ```powershell
-& 'D:\AI\LM Studio\resources\app\.webpack\lms.exe' server status
-& 'D:\AI\LM Studio\resources\app\.webpack\lms.exe' load huihui-granite-4.0-h-tiny-abliterated-i1 --context-length 8192 --gpu max --identifier granite-tiny -y
+lms server status
+lms ps
+lms load huihui-granite-4.0-h-tiny-abliterated-i1 --identifier granite-tiny -y
 ```
 
 ### 2.5 验证方式
 
-- 静态资源：`https://eating-shits.dynv6.net/taskmaster/`、`styles.css`、`app.js`、`llm.js`、`tools.js` 均为 200。
-- API：带 `Authorization: Bearer <token>` 请求 `/taskmaster/v1/models` 返回 200。
-- 工具链：`node scripts/test_web_tools.mjs https://eating-shits.dynv6.net/taskmaster/v1 <token>`。
-- 反向隧道：cuteboi 上 `ss -ltn | grep 18080` 有监听，`http://127.0.0.1:18080/v1/models` 返回 200。
+- 用户态健康检查：`curl -sS http://127.0.0.1:18081/healthz`（网关）、`curl -sS http://127.0.0.1:14111/healthz`（Pocket ID）。
+- 未带 token 请求 `http://127.0.0.1:18081/v1/models` 必须返回 `401`（网关直接拦截，不打到 LM Studio）。
+- 通过 SSH 本地转发（`-L 127.0.0.1:14111:... -L 127.0.0.1:18081:...`）在浏览器打开 `http://localhost:18081/` 登录使用（详见 `docs/POCKET_ID.md` §5）。
+- 自动化测试：`node scripts/test_jwt_verifier.mjs && node scripts/test_web_auth.mjs && node scripts/test_gateway.mjs && node scripts/test_access_ui.mjs && node scripts/test_app_boot.mjs`，以及真实 passkey 浏览器 E2E `node scripts/e2e_pocketid_chrome.mjs`（运行与结果见 `docs/POCKET_ID.md` §8）。
 
 ### 2.6 CrowdSec 与 401 的关系（容易踩坑）
 
-- 没有专门 API 对接：Caddy 对缺少或错误 Bearer 的 `/taskmaster/v1/*` 直接 `respond 401`。
-- Caddy 访问日志为 JSON，写入 `/dev/shm/caddy/access.log`（宿主）/ `/var/log/caddy/access.log`（容器），挂载为 RAMDISK，重启即清空。
-- CrowdSec 的 `LePresidente/http-generic-401-bf` 解析该日志，短时间内多次 401 会通过 `crowdsec-firewall-bouncer`（nftables）封来源 IP 约 4 小时、**全端口生效**。
-- 因此网页在未配置 token 时不会发任何请求；设置页“测试连接”有 3 秒冷却；配对令牌走 URL fragment。
-- 2027-01-02 实测 public HTTPS API 与工具调用均通过；不要用脚本反复无 token 探测。
+- Caddy 日志中的大量 `401` 会被 CrowdSec `LePresidente/http-generic-401-bf` 解析，短时间多次触发对来源 IP 约 4 小时的**全端口封禁**。
+- 新网页在**未登录状态完全不发送任何 `/v1/*` 请求**（状态栏显示「未登录」，E2E 已验证请求数为 0）；token 过期先自动刷新，失败才提示重新登录。「测试连接」按钮也有冷却时间。
+- 不要在脚本里循环探测 `/taskmaster/v1/*` 的无 token 响应。
 
 ## 3. cuteboi 主机情况
 
@@ -122,8 +139,10 @@ Caddy 容器只挂载了 `~/data/caddy`，因此 `deploy-cuteboi.sh` 会把 `web
 | `hbbs` | `~/data/rustdesk` | host | RustDesk ID/rendezvous server（`rustdesk/rustdesk-server:latest`） |
 | `hbbr` | `~/data/rustdesk` | host | RustDesk relay server |
 | `ddns-go` | `~/data/ddns-go` | host | ddns-go，维护 dynv6 AAAA；管理面板 9876 仅内网/Tailscale |
+| `pocket-id` | `~/data/taskmaster`（仓库 `docker-compose.yml`） | host | `ghcr.io/pocket-id/pocket-id:v3`，`user: "1000:1000"`，`./pocket-id:/pocket-id-data`，`127.0.0.1:14111`（Compose 迁移后启用） |
+| `taskmaster-gateway` | `~/data/taskmaster`（根 `Dockerfile` 构建） | host | ECR `node:22-slim` + `libnss-mdns` + Avahi socket，uid 1000，`127.0.0.1:18081`（cuteboi 已上线） |
 
-> Docker 命令需要 sudo（`fatty` 不在 docker 组）。各服务用各自目录下的 `docker-compose.yml` 管理。
+> Docker 命令需要 docker 组或 sudo（截至文档更新时 `fatty` 不在 docker 组，迁移 Compose 前先 `sudo usermod -aG docker fatty` 并重开 SSH，或临时用 sudo）。各服务用各自目录下的 `docker-compose.yml` 管理。
 
 ### 3.4 `/home/fatty/data` 目录清单
 

@@ -1,9 +1,12 @@
-// UI layer only: DOM rendering, localStorage persistence, event wiring.
+// UI layer only: DOM rendering, localStorage persistence, Pocket ID session lifecycle, event wiring.
 
-import { runChatTurn, checkBackend } from "./llm.js";
+import { refreshAccessToken, isSessionUsable } from "./auth.js";
+import { updateAccessDom } from "./access-ui.js";
+import { createLoginFlow, DEFAULT_LOGIN_HINT } from "./login-flow.js";
 
 const LS_CFG = "taskmaster.cfg.v1";
 const LS_HIST = "taskmaster.history.v1";
+const LS_SESSION = "taskmaster.oidc.v1";
 const MAX_STORED_MESSAGES = 40;
 
 const $ = (id) => document.getElementById(id);
@@ -13,30 +16,49 @@ const sendBtn = $("btn-send");
 const statusPill = $("status-pill");
 
 let busy = false;
-let toolCardsForTurn = [];
 let cfg = loadCfg();
 let history = loadHistory();
+let session = loadSession();
+let refreshPromise = null;
+let appRenderedOnce = false;
+
 
 function loadCfg() {
   try {
     const raw = JSON.parse(localStorage.getItem(LS_CFG) || "{}");
-    return {
-      token: raw.token || "",
-      baseUrl: raw.baseUrl || "",
-      model: raw.model || "granite-tiny",
-    };
+    return { baseUrl: raw.baseUrl || "", model: raw.model || "granite-tiny" };
   } catch {
-    return { token: "", baseUrl: "", model: "granite-tiny" };
+    return { baseUrl: "", model: "granite-tiny" };
   }
 }
 
 function saveCfg() {
+  try { localStorage.setItem(LS_CFG, JSON.stringify(cfg)); } catch {}
+}
+
+function loadSession() {
   try {
-    localStorage.setItem(LS_CFG, JSON.stringify(cfg));
+    const s = JSON.parse(localStorage.getItem(LS_SESSION) || "null");
+    return s && typeof s.accessToken === "string" ? s : null;
   } catch {
-    // Storage unavailable (private mode / restricted context) — keep in-memory cfg only.
+    return null;
   }
 }
+
+function saveSession(next) {
+  session = next;
+  try {
+    if (session) localStorage.setItem(LS_SESSION, JSON.stringify(session));
+    else localStorage.removeItem(LS_SESSION);
+  } catch {}
+}
+
+const flow = createLoginFlow({
+  getSession: () => session,
+  saveSession,
+  updateAuthUi: () => updateAuthUi(),
+  setStatus: (text, cls) => setStatus(text, cls),
+});
 
 function loadHistory() {
   try {
@@ -48,34 +70,25 @@ function loadHistory() {
 }
 
 function saveHistory() {
-  try {
-    localStorage.setItem(LS_HIST, JSON.stringify(history.slice(-MAX_STORED_MESSAGES)));
-  } catch {
-    // Ignore quota / restricted storage errors so chat still works in memory.
-  }
+  try { localStorage.setItem(LS_HIST, JSON.stringify(history.slice(-MAX_STORED_MESSAGES))); } catch {}
 }
 
 function effectiveBaseUrl() {
   if (cfg.baseUrl) return cfg.baseUrl.replace(/\/+$/, "");
-  const u = new URL("./v1", window.location.href);
-  return u.toString().replace(/\/+$/, "");
+  return new URL("./v1", window.location.href).toString().replace(/\/+$/, "");
 }
 
 function escapeHtml(s) {
-  return String(s)
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
 function renderDiceCard(ev) {
   const details = document.createElement("details");
   details.className = "tool-card";
   details.open = true;
-  const argsPreview = escapeHtml(ev.arguments || "{}");
   details.innerHTML = `<summary>🎲 工具调用 · ${escapeHtml(ev.name)}</summary>
     <div class="tool-body">
-      <div class="tool-args">参数: ${argsPreview}</div>
+      <div class="tool-args">参数: ${escapeHtml(ev.arguments || "{}")}</div>
       <div class="dice-host"></div>
     </div>`;
   const host = details.querySelector(".dice-host");
@@ -102,10 +115,7 @@ function renderDiceCard(ev) {
 function appendBubble(role, text, toolEvents = []) {
   const row = document.createElement("div");
   row.className = `msg-row ${role}`;
-
-  for (const ev of toolEvents) {
-    row.appendChild(renderDiceCard(ev));
-  }
+  for (const ev of toolEvents) row.appendChild(renderDiceCard(ev));
 
   const bubble = document.createElement("div");
   bubble.className = "bubble";
@@ -131,11 +141,10 @@ function renderAll() {
     chatEl.innerHTML = `<div class="empty-state">
       <strong>🎲 Taskmaster</strong><br/>
       背后是你电脑上的 Granite 4.0 H Tiny（LM Studio）。<br/>
-      试试下面的快捷按钮，或者直接说“帮我掷10个骰子看看平均值”。
+      ${session ? "试试下面的快捷按钮，或者直接说“帮我掷10个骰子看看平均值”。" : "登录后即可开始对话。"}
     </div>`;
     return;
   }
-  // Group tool events between user message and final assistant text for compact display.
   let pendingTools = [];
   for (const m of history) {
     if (m.role === "user" && m.content) {
@@ -162,36 +171,110 @@ function renderAll() {
       }
     }
   }
-  if (pendingTools.length) {
-    appendBubble("assistant", "（上次会话中断在工具调用）", pendingTools);
+  if (pendingTools.length) appendBubble("assistant", "（上次会话中断在工具调用）", pendingTools);
+}
+
+function updateAuthUi() {
+  const loggedIn = Boolean(session);
+  const loginScreen = $("login-screen");
+  const appShell = $("app-shell");
+  const userLabel = $("user-label");
+  const logoutBtn = $("btn-logout");
+  if (loginScreen) loginScreen.hidden = loggedIn;
+  if (appShell) appShell.hidden = !loggedIn;
+  userLabel.hidden = !loggedIn;
+  logoutBtn.hidden = !loggedIn;
+  if (loggedIn) {
+    userLabel.textContent = session.user?.name || "已登录";
+    if (!appRenderedOnce) {
+      renderAll();
+      appRenderedOnce = true;
+    }
+  } else {
+    // Never leave chat content or dialogs in the rendered DOM behind the login screen.
+    chatEl.innerHTML = "";
+    appRenderedOnce = false;
+    const dlg = $("settings-dialog");
+    if (dlg && dlg.open) dlg.close();
+    const hint = $("login-hint");
+    if (hint) hint.textContent = flow.getNotice() || DEFAULT_LOGIN_HINT;
+  }
+  const savedLabel = $("cfg-user");
+  if (savedLabel) savedLabel.textContent = loggedIn ? `已登录：${session.user?.name || ""}（Pocket ID）` : "未登录（Pocket ID）";
+  updateAccessDom(document, flow.getConfig());
+}
+
+function setStatus(text, cls) {
+  statusPill.textContent = text;
+  statusPill.className = `status-pill${cls ? " " + cls : ""}`;
+}
+
+async function getAccessToken({ forceRefresh = false } = {}) {
+  const authConfig = flow.getConfig();
+  if (!session || !authConfig) return "";
+  if (!forceRefresh && isSessionUsable(session)) return session.accessToken;
+  if (!session.refreshToken) return "";
+  if (!refreshPromise) {
+    refreshPromise = refreshAccessToken({
+      tokenEndpoint: authConfig.tokenEndpoint,
+      clientId: authConfig.clientId,
+      refreshToken: session.refreshToken,
+    })
+      .then((next) => { saveSession(next); return next.accessToken; })
+      .catch(() => { saveSession(null); return ""; })
+      .finally(() => { refreshPromise = null; });
+  }
+  return refreshPromise;
+}
+
+async function callWithAuth(callFn) {
+  const token = await getAccessToken();
+  if (!token) {
+    saveSession(null);
+    updateAuthUi();
+    throw new Error("请先使用 Pocket ID 登录");
+  }
+  try {
+    return await callFn(token);
+  } catch (err) {
+    if (!/HTTP 401/.test(err.message)) throw err;
+    const refreshed = await getAccessToken({ forceRefresh: true });
+    if (!refreshed) {
+      saveSession(null);
+      updateAuthUi();
+      throw new Error("登录已过期，请重新登录");
+    }
+    return callFn(refreshed);
   }
 }
 
 async function refreshStatus() {
-  if (!cfg.token) {
-    // Never fire unauthenticated probes: cuteboi's CrowdSec bans IPs on repeated 401s.
-    statusPill.textContent = "未设置令牌";
-    statusPill.className = "status-pill offline";
+  if (!session) {
+    setStatus("未登录", "offline");
     return;
   }
-  statusPill.textContent = "连接中…";
-  statusPill.className = "status-pill";
+  setStatus("连接中…", "");
   try {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
-    await checkBackend(effectiveBaseUrl(), cfg.token, ctrl.signal);
+    const timer = setTimeout(() => ctrl.abort(), 10000);
+    await callWithAuth((token) => checkBackend(effectiveBaseUrl(), token, ctrl.signal));
     clearTimeout(timer);
-    statusPill.textContent = `在线 · ${cfg.model}`;
-    statusPill.className = "status-pill online";
+    setStatus(`在线 · ${cfg.model}`, "online");
   } catch (err) {
-    statusPill.textContent = "离线 · 检查设置";
-    statusPill.className = "status-pill offline";
+    if (!session) setStatus("未登录", "offline");
+    else setStatus("离线 · 检查设置", "offline");
   }
 }
 
 async function sendText(text) {
   const trimmed = text.trim();
   if (!trimmed || busy) return;
+  if (!session) {
+    flow.setNotice("请先使用 Pocket ID 登录后再操作。");
+    updateAuthUi();
+    setStatus("未登录", "offline");
+    return;
+  }
   busy = true;
   sendBtn.disabled = true;
   if (!chatEl.querySelector(".msg-row")) chatEl.innerHTML = "";
@@ -202,16 +285,16 @@ async function sendText(text) {
 
   const toolEvents = [];
   const thinkingRow = document.createElement("div");
-  thinkingRow.className = "msg-row assistant";
+  thinkingRow.className = "msg-row assistant thinking";
   thinkingRow.innerHTML = `<div class="bubble">思考中…</div>`;
   chatEl.appendChild(thinkingRow);
   chatEl.scrollTop = chatEl.scrollHeight;
 
   try {
-    const result = await runChatTurn({
+    const result = await callWithAuth((token) => runChatTurn({
       messages: history,
       baseUrl: effectiveBaseUrl(),
-      token: cfg.token,
+      token,
       model: cfg.model,
       onToolEvent: (ev) => {
         toolEvents.push(ev);
@@ -220,15 +303,14 @@ async function sendText(text) {
         b.textContent = `已执行 ${ev.name}，正在整理结果…`;
         chatEl.scrollTop = chatEl.scrollHeight;
       },
-    });
+    }));
     thinkingRow.remove();
     history = result.messages;
     appendBubble("assistant", result.reply, toolEvents);
     saveHistory();
-    statusPill.textContent = `在线 · ${cfg.model}`;
-    statusPill.className = "status-pill online";
+    setStatus(`在线 · ${cfg.model}`, "online");
   } catch (err) {
-    thinkingRow.querySelector(".bubble").textContent = `出错了：${err.message}\n（点右上角“设置”检查令牌或连接）`;
+    thinkingRow.querySelector(".bubble").textContent = `出错了：${err.message}\n（可点右上角“设置”检查连接，或重新登录）`;
     refreshStatus();
   } finally {
     busy = false;
@@ -272,11 +354,15 @@ $("btn-clear").addEventListener("click", () => {
   }
 });
 
+$("btn-login").addEventListener("click", () => flow.startLogin());
+$("btn-register").addEventListener("click", () => flow.startRegistration());
+$("btn-logout").addEventListener("click", () => flow.logout());
+
 const dialog = $("settings-dialog");
 $("btn-settings").addEventListener("click", () => {
-  $("cfg-token").value = cfg.token;
   $("cfg-base").value = cfg.baseUrl;
   $("cfg-model").value = cfg.model;
+  $("cfg-user").textContent = session ? `已登录：${session.user?.name || ""}（Pocket ID）` : "未登录（Pocket ID）";
   $("test-result").textContent = "";
   dialog.showModal();
 });
@@ -287,10 +373,10 @@ $("btn-test-conn").addEventListener("click", async (e) => {
   btn.disabled = true;
   $("test-result").textContent = "测试中…";
   try {
-    await checkBackend(base, $("cfg-token").value.trim());
+    await callWithAuth((token) => checkBackend(base, token));
     $("test-result").textContent = "连接成功！模型列表已返回。";
   } catch (err) {
-    $("test-result").textContent = `连接失败：${err.message}（请勿连续重试，服务器有 CrowdSec 防爆破封禁）`;
+    $("test-result").textContent = `连接失败：${err.message}（请勿连续重试）`;
   } finally {
     setTimeout(() => { btn.disabled = false; }, 3000);
   }
@@ -298,39 +384,26 @@ $("btn-test-conn").addEventListener("click", async (e) => {
 
 $("btn-save-settings").addEventListener("click", (e) => {
   e.preventDefault();
-  cfg = {
-    token: $("cfg-token").value.trim(),
-    baseUrl: $("cfg-base").value.trim(),
-    model: $("cfg-model").value.trim() || "granite-tiny",
-  };
+  cfg = { baseUrl: $("cfg-base").value.trim(), model: $("cfg-model").value.trim() || "granite-tiny" };
   saveCfg();
   dialog.close();
   refreshStatus();
 });
 
-// Allow #token=... once for bookmark/QR convenience (works on cold start AND if page is
-// already open via hashchange). Fragments are never sent to server or Caddy access logs.
-function consumeHashToken() {
-  const hashToken = new URLSearchParams(window.location.hash.replace(/^#/, "")).get("token");
-  if (!hashToken) return false;
-  cfg.token = hashToken;
-  saveCfg();
-  window.history.replaceState({}, document.title, window.location.pathname);
-  return true;
-}
-
-const legacyQueryToken = new URLSearchParams(window.location.search).get("token");
-if (legacyQueryToken) {
-  cfg.token = legacyQueryToken;
-  saveCfg();
-  window.history.replaceState({}, document.title, window.location.pathname);
-}
-if (consumeHashToken()) {
+async function init() {
+  updateAuthUi();
+  try {
+    await flow.loadConfig();
+  } catch (err) {
+    flow.setNotice(`认证服务未配置或网关未运行：${err.message}`);
+  }
+  const exchanged = await flow.handleCallback();
+  if (!exchanged && session && !isSessionUsable(session)) {
+    const token = await getAccessToken({ forceRefresh: true });
+    if (!token) saveSession(null);
+  }
+  updateAuthUi();
   refreshStatus();
 }
-window.addEventListener("hashchange", () => {
-  if (consumeHashToken()) refreshStatus();
-});
 
-renderAll();
-refreshStatus();
+init();
