@@ -1,0 +1,83 @@
+# ZITADEL v4 独立 Caddy 站点文件（由主 Agent 统一 import / 上线并预检）。
+# 对应 ZITADEL v4.23.2 官方 deploy/compose/docker-compose.yml 中的 Traefik 标签：
+#   - Path(`/`)                    -> rewrite 到 /ui/v2/login/，走 zitadel-login（priority 400）
+#   - PathPrefix(`/ui/v2/login`)   -> zitadel-login:3000（priority 250，HTTP/1.1）
+#   - PathPrefix(`/api`)           -> strip `/api` 前缀后走 zitadel-api（priority 200，h2c）
+#   - 其余非上述路径               -> zitadel-api:8080（priority 100，h2c）
+# 后端回环地址：API = 127.0.0.1:14121，Login V2 = 127.0.0.1:14122。
+
+zitadel.eating-shits.dynv6.net {
+  encode gzip
+
+  # 管理控制台与管理 API 仅允许内网 / 回环 / Tailscale / 家庭 IPv6 前缀访问（与 Pocket ID 同一 remote_ip ACL）。
+  # 非内网返回 404。公开登录路径（/.well-known/*、/oauth/*、/oidc/*、/ui/v2/login*、/）均不在此集合内。
+  # 注：v4.23.2 实测不存在 /iam/v2（返回 404），故未列入；Connect-RPC 管理路径实测 404，REST 前缀即下面两项。
+  # /v2/sessions 等 v2 API 未封公网：ZITADEL 自身强制鉴权（无 token 返回 401），且保留开放 API 兼容性；
+  # Login V2 页面通过服务端 Server Actions 在回环直连 14121 调用这些接口，不依赖浏览器公网访问它们。
+  @zitadelAdminOnly path /ui/console /ui/console/* /admin/v1 /admin/v1/* /management/v1 /management/v1/*
+
+  handle @zitadelAdminOnly {
+    @zitadelLanAllowed remote_ip 127.0.0.0/8 ::1 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fe80::/10 fd7a:115c:a1e0::/48 2408:8248:602:de00::/64 2408:8248:607:9760::/64
+    handle @zitadelLanAllowed {
+      reverse_proxy http://127.0.0.1:14121 {
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-Host {http.request.host}
+        transport http {
+          versions h2c 1.1
+        }
+      }
+    }
+    handle {
+      respond 404
+    }
+  }
+
+  # 官方 zitadel-root-rewrite：把站点根路径重写到 Login V2 入口（Next.js 会 308 到 /ui/v2/login 并返回 200）。
+  @zitadelRoot path /
+  handle @zitadelRoot {
+    rewrite * /ui/v2/login/
+    reverse_proxy http://127.0.0.1:14122 {
+      header_up X-Forwarded-Proto https
+      header_up X-Forwarded-Host {http.request.host}
+      transport http {
+        versions 1.1
+      }
+    }
+  }
+
+  # 官方 zitadel-login 路由：PathPrefix(`/ui/v2/login`)。
+  @zitadelLoginUI path /ui/v2/login*
+  handle @zitadelLoginUI {
+    reverse_proxy http://127.0.0.1:14122 {
+      header_up X-Forwarded-Proto https
+      header_up X-Forwarded-Host {http.request.host}
+      transport http {
+        versions 1.1
+      }
+    }
+  }
+
+  # 官方 zitadel-api-alias：PathPrefix(`/api`) 且 strip `/api`（forceSlash=false）。
+  @zitadelApiAlias path /api /api/*
+  handle @zitadelApiAlias {
+    uri strip_prefix /api
+    reverse_proxy http://127.0.0.1:14121 {
+      header_up X-Forwarded-Proto https
+      header_up X-Forwarded-Host {http.request.host}
+      transport http {
+        versions h2c 1.1
+      }
+    }
+  }
+
+  # 兜底 canonical 路由：discovery、JWKS、authorize、token、end_session、SAML/外部 IdP 回调等全部走 Go API（h2c）。
+  handle {
+    reverse_proxy http://127.0.0.1:14121 {
+      header_up X-Forwarded-Proto https
+      header_up X-Forwarded-Host {http.request.host}
+      transport http {
+        versions h2c 1.1
+      }
+    }
+  }
+}
